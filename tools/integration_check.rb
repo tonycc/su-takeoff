@@ -8,6 +8,7 @@
 #
 #   1. 登录（含多租户 TENANT_SELECTION_REQUIRED 处理）
 #   2. /identity/me 与 quantity:ingest 权限
+#   2b. 查询接口：项目搜索 / 项目产品列表（含 ProjectProductNormalizer 规范化）/ SU 物料目录
 #   3. 推送一份合成算量 payload
 #   4. 幂等：相同 payload 再推一次，观察服务端去重
 #   5. 大 payload：触发 413 / 网关限制，观察错误形态
@@ -21,10 +22,12 @@
 #   SU_PROJECT_CODE/NAME      绑定项目，默认联调测试项目
 #   SU_BIG                    大 payload 的组件数量，默认 20000；设 0 跳过
 #   SU_DRY_RUN                设 1 时仅离线构建 payload 打印统计，不发请求
+#   SU_QUERY_ONLY             设 1 时只做登录与查询检查，跳过推送（3/4/5 步，不写服务端数据）
 #
 # 用法：
 #   SU_DRY_RUN=1 ruby tools/integration_check.rb           # 离线自检
 #   SU_USER=xx SU_PASS=yy ruby tools/integration_check.rb  # 真实联调
+#   SU_QUERY_ONLY=1 SU_USER=xx SU_PASS=yy ruby tools/integration_check.rb  # 只读联调
 
 ROOT = File.expand_path('..', __dir__)
 $LOAD_PATH.unshift(ROOT)
@@ -49,6 +52,7 @@ require 'src/calculator'
 require 'src/api/api_error'
 require 'src/api/http_response'
 require 'src/api/api_client'
+require 'src/api/project_product_normalizer'
 require 'src/api/credential_store'
 require 'src/api/auth_session'
 require 'src/api/project_binding'
@@ -71,6 +75,7 @@ PROJECT_CODE = ENV['SU_PROJECT_CODE'] || 'ITG-TEST-001'
 PROJECT_NAME = ENV['SU_PROJECT_NAME'] || '联调测试项目'
 BIG = (ENV['SU_BIG'] || 20_000).to_i
 DRY_RUN = ENV['SU_DRY_RUN'] == '1'
+QUERY_ONLY = ENV['SU_QUERY_ONLY'] == '1'
 
 # ---------------------------------------------------------------- 结果收集
 $results = []
@@ -187,6 +192,79 @@ section '2. /identity/me 与权限'
 record('can_push? (quantity:ingest)', session.can_push?,
        "identity keys=#{(session.identity || {}).keys.inspect}")
 
+section '2b. 查询接口'
+def describe_error(error)
+  "status=#{error.status} code=#{error.code} #{error.message}"
+end
+
+project = nil
+begin
+  projects = session.with_access_token_retry do |token|
+    client.projects(access_token: token, keyword: PROJECT_CODE)
+  end
+  list = projects.is_a?(Hash) ? Array(projects['items']) : Array(projects)
+  record('项目搜索 GET /supply/projects', list.is_a?(Array), "keyword=#{PROJECT_CODE} 返回 #{list.size} 条")
+  project = list.find { |item| item.is_a?(Hash) && item['code'].to_s == PROJECT_CODE }
+  record('按项目编号命中绑定项目', !project.nil?,
+         project ? "id=#{project['id']} name=#{project['name']}" : "未找到 code=#{PROJECT_CODE}，检查 SU_PROJECT_CODE 或账号可见范围")
+rescue Api::ApiError => e
+  record('项目搜索 GET /supply/projects', false, describe_error(e))
+end
+
+if project
+  begin
+    raw = session.with_access_token_retry do |token|
+      client.project_products(access_token: token, project_id: project['id'])
+    end
+    products = Api::ProjectProductNormalizer.normalize(raw, base_url: client.base_url)
+    record('项目产品列表 GET /supply/projects/{id}/products', true, "返回 #{products.size} 条")
+    bad = products.reject do |row|
+      row['project_product_id'].to_s != '' && row['tag_names'].is_a?(Array)
+    end
+    record('项目产品规范化字段完整', bad.empty?, bad.empty? ? nil : "缺少 project_product_id 的行 #{bad.size} 条")
+    sample = products.first
+    if sample
+      puts "    示例：code=#{sample['code']} name=#{sample['name']} spec=#{sample['spec'].inspect} " \
+           "unit=#{sample['unit'].inspect} image=#{sample['primary_image_url'] ? '有' : '无'}"
+      with_image = products.count { |row| row['primary_image_url'] }
+      puts "    带图片 #{with_image}/#{products.size} 条"
+    end
+    # 区分「平台产品本身没有主图」与「主图地址被规范化过滤掉」。
+    raw_rows = raw.is_a?(Hash) ? Array(raw['items']) : Array(raw)
+    raw_images = raw_rows.select { |row| row.is_a?(Hash) && !row['primary_image_url'].to_s.strip.empty? }
+    kept = products.count { |row| row['primary_image_url'] }
+    hosts = raw_images.map { |row| (URI.parse(row['primary_image_url']) rescue nil) }
+                      .compact.map { |uri| uri.host ? "#{uri.scheme}://#{uri.host}" : '相对路径' }.uniq
+    puts "    服务端返回主图 #{raw_images.size} 条，规范化后保留 #{kept} 条#{hosts.empty? ? '' : "，来源 #{hosts.join(', ')}"}"
+    record('主图地址未被规范化误过滤', kept == raw_images.size,
+           kept == raw_images.size ? nil : "#{raw_images.size - kept} 条被丢弃，检查 ProjectProductNormalizer.image_url")
+  rescue Api::ApiError => e
+    record('项目产品列表 GET /supply/projects/{id}/products', false, describe_error(e))
+  end
+else
+  puts '    未命中项目，跳过项目产品列表。'
+end
+
+begin
+  materials = session.with_access_token_retry do |token|
+    client.materials(access_token: token, page_size: 5)
+  end
+  items = materials.is_a?(Hash) ? Array(materials['items']) : []
+  shape_ok = materials.is_a?(Hash) && materials.key?('total') && items.all? { |i| i.is_a?(Hash) && i.key?('product') }
+  record('SU 物料目录 GET /su/materials', shape_ok,
+         "total=#{materials.is_a?(Hash) ? materials['total'] : '?'} 本页 #{items.size} 条")
+rescue Api::ApiError => e
+  if e.status == 403 && e.code == 'PERMISSION_DENIED'
+    # 插件当前不调用 /su/materials（产品选型走项目产品列表），缺物料权限不影响插件功能。
+    puts "  [WARN] SU 物料目录 GET /su/materials — 账号缺物料读取权限（插件当前未使用该接口，不计入失败）"
+  else
+    record('SU 物料目录 GET /su/materials', false, describe_error(e))
+  end
+end
+
+if QUERY_ONLY
+  puts "\nSU_QUERY_ONLY=1：跳过推送（3/4/5 步）。"
+else
 section '3. 推送常规 payload'
 outbox_dir = File.join(ROOT, 'tmp', 'integration_outbox')
 FileUtils.mkdir_p(outbox_dir)
@@ -231,6 +309,7 @@ if BIG.positive?
 else
   puts '    SU_BIG=0，跳过。'
 end
+end # QUERY_ONLY
 
 section '6. 登出'
 begin
