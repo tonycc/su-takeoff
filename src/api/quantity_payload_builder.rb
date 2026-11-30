@@ -17,8 +17,7 @@ module SuTakeoff
       end
 
       def initialize(items:, openings:, policy:, binding:, component_sku: nil, hierarchy: nil,
-                     model_version_no: nil, update_content: nil, visible_component_paths: nil,
-                     designer_account: nil)
+                     model_version_no: nil, update_content: nil, visible_component_paths: nil)
         @items = items
         @openings = openings || []
         @policy = policy
@@ -29,7 +28,6 @@ module SuTakeoff
         # 否则用户修改版本号/更新内容后仍会命中旧的幂等键。
         @model_version_no = model_version_no.to_s.strip
         @update_content = update_content.to_s.strip
-        @designer_account = designer_account.to_s.strip
         # 按组件页面确认推送时传入当前可见的树节点路径。
         # nil 表示兼容旧调用，数组（包括空数组）表示严格按页面可见节点筛选。
         @visible_component_path_keys = normalize_visible_component_paths(visible_component_paths)
@@ -79,7 +77,6 @@ module SuTakeoff
       # 正式云端推送由 Dialog 在进入 Builder 前强制要求两个字段都有值。
       def push_metadata
         metadata = {}
-        metadata[:designer_account] = @designer_account unless @designer_account.empty?
         metadata[:model_version_no] = @model_version_no unless @model_version_no.empty?
         metadata[:update_content] = @update_content unless @update_content.empty?
         metadata

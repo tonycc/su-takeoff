@@ -37,6 +37,18 @@ function cloudSyncMessage(error) {
   if (code === 'INVALID_QUANTITY_PAYLOAD') {
     return '算量数据不符合接口要求，请检查项目绑定和算量结果';
   }
+  if (code === 'PROJECT_SCOPE_DENIED') {
+    return '当前账号无权向该项目推送算量，请确认项目所属公司或关联的设计供应商';
+  }
+  if (code === 'PERMISSION_DENIED') {
+    return '当前账号缺少算量推送权限（quantity:ingest），请联系管理员授权';
+  }
+  if (code === 'MODULE_DISABLED') {
+    return '当前租户未启用项目模块，无法推送算量';
+  }
+  if (code === 'WRONG_CLIENT') {
+    return '当前登录会话不是 SketchUp 插件客户端，请重新登录';
+  }
   return cloudMessage(error.message || '-');
 }
 

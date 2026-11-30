@@ -114,7 +114,7 @@ class TestQuantitySyncService < Minitest::Test
       assert result.success?
       assert_equal 1, client.calls.size
       assert_equal 'access-token', client.calls.first[:access_token]
-      assert_equal 'designer@example.com', client.calls.first[:payload][:designer_account]
+      refute client.calls.first[:payload].key?(:designer_account)
       assert_equal 'sheet-1', @binding.synced.first[:sheet_id]
       assert_equal 'version-1', @binding.synced.first[:model_version_id]
       assert_empty outbox.all

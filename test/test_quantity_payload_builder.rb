@@ -19,7 +19,7 @@ class TestQuantityPayloadBuilder < Minitest::Test
   end
 
   def build(items, openings = [], component_sku: nil, hierarchy: nil, model_version_no: nil,
-            update_content: nil, visible_component_paths: nil, designer_account: nil)
+            update_content: nil, visible_component_paths: nil)
     SuTakeoff::Api::QuantityPayloadBuilder.new(
       items: items,
       openings: openings,
@@ -29,8 +29,7 @@ class TestQuantityPayloadBuilder < Minitest::Test
       hierarchy: hierarchy,
       model_version_no: model_version_no,
       update_content: update_content,
-      visible_component_paths: visible_component_paths,
-      designer_account: designer_account
+      visible_component_paths: visible_component_paths
     ).build
   end
 
@@ -355,16 +354,11 @@ class TestQuantityPayloadBuilder < Minitest::Test
     refute_equal first.payload[:source_version], changed.payload[:source_version]
   end
 
-  def test_designer_account_is_sent_and_participates_in_payload_version
-    first = build([item_for_metadata_test], [], designer_account: 'designer@example.com')
-    same = build([item_for_metadata_test], [], designer_account: 'designer@example.com')
-    changed = build([item_for_metadata_test], [], designer_account: 'another@example.com')
+  # 设计师账号由服务端按登录会话自动记录，payload 不应携带。
+  def test_payload_does_not_include_designer_account
+    result = build([item_for_metadata_test], [])
 
-    assert_equal 'designer@example.com', first.payload[:designer_account]
-    assert_equal first.payload_hash, same.payload_hash
-    assert_equal first.payload[:idempotency_key], same.payload[:idempotency_key]
-    refute_equal first.payload_hash, changed.payload_hash
-    refute_equal first.payload[:idempotency_key], changed.payload[:idempotency_key]
+    refute result.payload.key?(:designer_account)
   end
 
   def test_source_version_within_server_limit_and_stable

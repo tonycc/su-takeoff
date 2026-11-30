@@ -29,7 +29,7 @@ class TestApiClient < Minitest::Test
     end
   end
 
-  def test_login_posts_json_with_client_id_and_trimmed_username
+  def test_login_posts_json_with_client_id_and_trimmed_account
     transport = Transport.new(FakeResponse.new('200', '{"ok":true}'))
     client = SuTakeoff::Api::ApiClient.new(
       base_url: 'https://api.example.com',
@@ -44,7 +44,8 @@ class TestApiClient < Minitest::Test
     assert_equal('application/json', call[:request]['Content-Type'])
     assert_equal('application/json', call[:request]['Accept'])
     body = JSON.parse(call[:request].body)
-    assert_equal('user@example.com', body['username'])
+    assert_equal('user@example.com', body['account'])
+    refute body.key?('username')
     assert_equal('secret', body['password'])
     assert_equal('su-plugin', body['client_id'])
   end

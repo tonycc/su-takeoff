@@ -38,8 +38,9 @@ module SuTakeoff
       end
 
       def login(username:, password:, tenant_id: nil)
+        # 服务端字段为 account（兼容旧字段 username），统一按契约发送 account。
         body = {
-          username: username.to_s.strip,
+          account: username.to_s.strip,
           password: password,
           client_id: CLIENT_ID
         }

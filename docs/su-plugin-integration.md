@@ -1,4 +1,6 @@
-# SU 算量插件接口对接文档
+> 本文件同步自 wangjia-sh 仓库 `docs/development/api-integration/su-plugin-integration.md`（c3fcf6fc 2026-11-30），生产域名已替换为 `https://gzzyai.com`。文末「附录 A」为本插件的实现说明，非服务端契约。
+
+# SU 算量插件api-integration文档
 
 本文面向 SketchUp（SU）算量插件项目，说明插件如何接入本平台的身份认证与智能算量 v2 推送接口。
 
@@ -19,6 +21,7 @@ https://gzzyai.com
 ```text
 https://gzzyai.com/api/v1/auth/login
 https://gzzyai.com/api/v1/auth/refresh
+https://gzzyai.com/api/v1/su/materials
 https://gzzyai.com/api/v1/su/quantities
 ```
 
@@ -44,15 +47,33 @@ client_id = su-plugin
 
 ### 1.3 权限要求
 
-调用 `POST /api/v1/su/quantities` 必须同时满足：
+调用 `POST /api/v1/su/quantities`（及失败重试接口）必须同时满足：
 
 - access token 有效；
 - token 中的 `client_id` 为 `su-plugin`；
 - 当前 subject 属于租户上下文；
-- 当前租户启用了 `supply` 模块；
-- 当前 subject 具备 `quantity:ingest` 权限。
+- 当前租户启用了 `project` 模块；
+- 当前 subject 具备 `quantity:ingest` 权限（`project-ops` 与 `design-supplier` 预设角色默认已包含）；
+- 推送的 `project.code` 在当前账号的可见项目范围内：
+  - 总公司运营 / 租户管理员可推送本租户全部项目；
+  - 分公司项目运营仅可推送本组织及下级组织项目；
+  - 设计供应商（`design-supplier`）仅可推送已关联到本设计供应商的项目；
+  - 越权推送会返回 `403 PROJECT_SCOPE_DENIED`。
 
 如果用户能登录但推送返回 `403 PERMISSION_DENIED`，通常说明该用户所在租户角色没有绑定 `quantity:ingest`。
+
+调用 `GET /api/v1/su/materials` 必须同时满足：
+
+- access token 有效；
+- token 中的 `client_id` 为 `su-plugin`；
+- 当前 subject 属于租户上下文；
+- 当前租户启用了 `material` 模块；
+- 当前 subject 具备物料目录读取权限之一（`material:read`、`material:write`、`material:own:write`、`material:product:manage`、`material:brand:manage`）。
+
+数据范围说明：
+
+- 租户运营人员与设计供应商（`design-supplier`）调用 `GET /api/v1/su/materials` 可查询当前租户全库物料；
+- 产品供应商（`brand-party`，具备 `material:own:write` 且无 `material:write`）仅可查询归属于本供应商的品牌和产品；若未绑定有效供应商账号，会返回 `403 CATALOG_SCOPE_DENIED`。
 
 ### 1.4 接口总览
 
@@ -65,6 +86,7 @@ SU 插件项目按接入优先级分为以下接口：
 | 建议 | `POST` | `/api/v1/auth/refresh` | access token 过期后续期 | 是 |
 | 建议 | `POST` | `/api/v1/auth/logout` | 插件主动退出登录 | 是 |
 | 建议 | `GET` | `/api/v1/identity/me` | 登录后检查当前账号、租户和权限 | 是 |
+| 建议 | `GET` | `/api/v1/su/materials` | 查询供应链产品/SKU 信息、产品编码和 SKU 编码 | 是 |
 | 可选 | `GET` | `/api/v1/identity/me/sessions` | 查看当前用户所有会话，辅助排查多端登录 | 按插件 UI 需要 |
 | 可选 | `POST` | `/api/v1/su/quantities/failures/{failure_id}/retry` | 使用平台侧失败记录 ID 重放失败推送 | 通常不作为首期必接 |
 
@@ -74,6 +96,8 @@ SU 插件项目按接入优先级分为以下接口：
 | --- | --- | --- |
 | `GET` | `/api/v1/supply/quantities` | 算量单列表，管理端使用 |
 | `GET` | `/api/v1/supply/quantities/{sheet_id}` | 算量单详情，管理端使用 |
+| `GET` | `/api/v1/supply/quantities/sync-records` | 同步记录列表，支持项目编号/设计名称和状态筛选，并返回同步设计师账号 |
+| `GET` | `/api/v1/supply/quantities/sync-records/{record_id}` | 同步记录详情、同步设计师账号及已保存的组件、面、部品数据 |
 | `GET` | `/api/v1/supply/quantities/{sheet_id}/sync-failures` | 同步失败记录列表，管理端使用 |
 | `POST` | `/api/v1/supply/quantities/{sheet_id}/sync-failures/{failure_id}/retry` | 管理端按算量单重试失败记录 |
 | `POST` | `/api/v1/supply/quantities/{sheet_id}/operation-versions` | 创建运营版本 |
@@ -122,7 +146,7 @@ Content-Type: application/json
 
 ```json
 {
-  "username": "designer@example.com",
+  "account": "designer@example.com",
   "password": "password",
   "client_id": "su-plugin",
   "tenant_id": "tenant-id"
@@ -133,7 +157,7 @@ Content-Type: application/json
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `username` | string | 是 | 平台账号用户名 |
+| `account` | string | 是 | 平台登录账号（支持邮箱、手机号或旧用户名；后端兼容旧插件继续传 `username`） |
 | `password` | string | 是 | 平台账号密码 |
 | `client_id` | string | 是 | 固定传 `su-plugin` |
 | `tenant_id` | string | 否 | 单租户用户可不传；多租户用户应传目标租户 ID |
@@ -261,11 +285,16 @@ Authorization: Bearer <access_token>
     "code": "XM-001",
     "name": "样板房"
   },
-  "designer_account": "designer@example.com",
   "model_key": "sketchup-model-guid",
-  "model_version_no": "V2026.08.05",
-  "update_content": "调整卫生间龙头数量并补充灯具",
   "source_version": "2026-07-27T10:30:00+08:00",
+  "model_version_no": "V1.0",
+  "update_content": "首次同步模型算量数据",
+  "su_plugin_version": "wangjia-su/1.4.2",
+  "design_id": "su-design-001",
+  "design_name": "样板房客厅方案",
+  "file_size_kb": 2048,
+  "checksum": "sha256:...",
+  "extras": {},
   "components": []
 }
 ```
@@ -278,20 +307,28 @@ Authorization: Bearer <access_token>
 | `idempotency_key` | string | 是 | 幂等键；同一次模型版本重复推送必须保持一致 |
 | `project.code` | string | 是 | 平台项目编号；同一编号会归入同一算量单 |
 | `project.name` | string | 是 | 项目名称；首次创建算量单时使用 |
-| `designer_account` | string | 是 | 当前登录设计师账号；由插件从登录会话带入，不是密码或 Token |
 | `model_key` | string | 是 | SU 模型唯一标识 |
-| `model_version_no` | string | 否 | 用户在推送确认窗口填写的模型版本号，最长 64 个字符；旧插件未发送时为空 |
-| `update_content` | string | 否 | 用户在推送确认窗口填写的本次更新内容，最长 2000 个字符；旧插件未发送时为空 |
-| `source_version` | string | 是 | 插件侧模型版本标识 |
+| `source_version` | string | 是 | 插件侧模型来源版本或内容摘要，用于幂等和版本识别；不是页面展示的用户填写版本号 |
+| `model_version_no` | string | 否 | 用户在插件推送窗口填写的模型版本号，最长 64 个字符；旧插件未发送时后端保存为空 |
+| `update_content` | string | 否 | 用户在插件推送窗口填写的本次更新内容，最长 2000 个字符；旧插件未发送时后端保存为空 |
+| `su_plugin_version` | string | 否 | SU 插件版本号，最长 64 个字符；用于同步记录展示和问题排查，旧插件未发送时同步记录返回空字符串 |
+| `design_id` | string | 否 | SU 侧设计 ID，最长 128 个字符；用于同步记录展示，旧插件未发送时同步记录返回空字符串 |
+| `design_name` | string | 否 | 设计名称，最长 256 个字符；未发送时同步记录回退为项目名称 |
+| `file_size_kb` | integer | 否 | 模型文件大小（KB），非负整数；未发送时同步记录返回 `null` |
+| `checksum` | string | 否 | 模型文件校验值，最长 256 个字符；仅用于展示和排查，不参与幂等判断 |
+| `extras` | object | 否 | 其他扩展键值对；值可为任意 JSON，同步记录中统一转为字符串返回 |
 | `components` | array | 是 | 组件列表，可以为空数组 |
+
+插件应在用户点击推送后、正式发送请求前展示模型版本号和更新内容输入项，并将用户填写的值放在 payload 顶层。平台内部自动生成的 `version_no` 是算量单内的服务端顺序号，与插件填写的 `model_version_no` 不是同一个字段。
+
+同步记录响应中的 `designer_account` 由后端根据本次 SU 插件登录账号自动保存和返回，不需要插件在 payload 中重复传递；历史记录没有该快照时返回空值。
 
 幂等规则：
 
 - 同一租户下，`idempotency_key` 已存在时，后端返回已有 `sheet_id` 和 `model_version_id`，不会重复创建模型版本。
 - 新的 `idempotency_key` 会创建新的只读模型版本。
 - 同一 `project.code` 会复用已有算量单。
-- `model_version_no`、`update_content` 与页面最终算量数据共同参与内容 hash；用户确认新的版本信息后会生成新的 `idempotency_key`。
-- 同一版本信息和同一页面数据的失败重试必须复用原 key；不要因为网络重试随机生成 key。
+- 如果模型版本号或更新内容发生变化，插件应将变化纳入业务内容摘要并生成新的 `source_version` 和 `idempotency_key`；否则后端会按幂等规则返回旧记录。
 
 ### 4.4 Component 结构
 
@@ -300,7 +337,8 @@ Authorization: Bearer <access_token>
   "code": "cabinet-1",
   "name": "橱柜",
   "component_type": "cabinet",
-  "quantity_tag": "按面积+个数",
+  "quantity_tag": "面积+个数",
+  "project_product_id": "project-product-uuid",
   "faces": [],
   "parts": []
 }
@@ -313,18 +351,18 @@ Authorization: Bearer <access_token>
 | `code` | string | 是 | 组件稳定编码；同一次 payload 内不可重复 |
 | `name` | string | 是 | 组件名称 |
 | `component_type` | string | 是 | 组件类型，例如 `cabinet`、`wall`、`floor` |
-| `quantity_tag` | string | 否 | 组件当前选择的算量标签；复合标签（例如 `按面积+个数`）作为一个整体传递 |
+| `quantity_tag` | string | 否 | 组件计量方式；同一组件只传一个标签，组合计量（例如 `面积+个数`）作为一个整体传递 |
+| `project_product_id` | string | 否 | 项目产品库中的项目产品 ID（`ProjectProduct.id`），也兼容直接传租户物料库的产品 ID（`product.id`）；未选择产品时不发送 |
 | `faces` | array | 否 | 面级明细，默认空数组 |
 | `parts` | array | 否 | 部品清单，默认空数组 |
 
-当前 SU 插件复用“按组件”页面的最终行，只发送确认推送时页面可见的群组/组件树节点，包括四个数量列都显示 `-` 的组件（此时 `parts` 为空数组）；不发送模型根、折叠状态下不可见的子级组件，也不会发送具体的 `faces[]` 明细。页面面积、长度、体积、件数分别转换为 `parts[]` 的 `面积/m2`、`长度/m`、`体积/m3`、`件数/个`；页面组件行有用户选择的算量标签时，通过 `quantity_tag` 原样传递。服务端可以保留 `faces` 字段以兼容旧客户端，但不应要求本插件上传面数据。
+如果发送 `project_product_id`，后端会先按 `project.code` 对应项目的项目产品 ID 匹配；若未命中且该项目存在，会继续尝试按当前租户有效物料库产品 ID（`product.id`）解析并自动建立/复用项目产品关联。若均无法匹配或关联产品已删除/停用，返回 HTTP `422`，错误码为 `INVALID_PROJECT_PRODUCT`。
 
-### 4.5 Face 结构（兼容旧客户端）
+### 4.5 Face 结构
 
 ```json
 {
   "code": "face-1",
-  "material_tag": "wood",
   "area_m2": 2.5
 }
 ```
@@ -334,17 +372,17 @@ Authorization: Bearer <access_token>
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `code` | string | 是 | 面稳定编码 |
-| `material_tag` | string | 是 | 材料标签，用于后续 SKU 匹配 |
+| `material_tag` | string | 否 | 材料标签；未发送时后端保存为 `未指定材质`，不会自动匹配 SKU |
 | `area_m2` | decimal | 是 | 面面积，单位平方米 |
 
-### 4.6 Part 结构（当前插件使用页面计量列）
+### 4.6 Part 结构
 
 ```json
 {
   "code": "part-1",
-  "name": "面积",
-  "quantity": 2.5,
-  "unit": "m2"
+  "name": "地柜",
+  "quantity": 1,
+  "unit": "套"
 }
 ```
 
@@ -353,10 +391,10 @@ Authorization: Bearer <access_token>
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `code` | string | 是 | 部品稳定编码 |
-| `name` | string | 是 | 页面计量列名称：面积、长度、体积或件数 |
+| `name` | string | 是 | 部品名称 |
 | `quantity` | decimal | 是 | 算量结果 |
-| `unit` | string | 是 | `m2`、`m`、`m3` 或 `个` |
-| `material_tag` | string | 否 | 当前插件不发送；旧客户端兼容字段 |
+| `unit` | string | 是 | 单位，例如 `套`、`件`、`m`、`m2` |
+| `material_tag` | string | 否 | 材料标签；未发送时优先使用部品名称，否则保存为 `未指定材质` |
 
 ### 4.7 完整示例
 
@@ -368,28 +406,109 @@ Authorization: Bearer <access_token>
     "code": "XM-001",
     "name": "样板房"
   },
-  "designer_account": "designer@example.com",
   "model_key": "model-001",
   "source_version": "v001",
   "model_version_no": "V1.0",
   "update_content": "新增卫生间产品关联",
+  "su_plugin_version": "wangjia-su/1.4.2",
+  "design_id": "su-design-001",
   "components": [
     {
       "code": "cabinet-1",
       "name": "橱柜",
       "component_type": "cabinet",
+      "quantity_tag": "面积+个数",
+      "project_product_id": "project-product-uuid",
+      "faces": [
+        {
+          "code": "face-1",
+          "area_m2": 2.5
+        }
+      ],
       "parts": [
-        {"code": "part-area", "name": "面积", "quantity": 2.5, "unit": "m2"},
-        {"code": "part-length", "name": "长度", "quantity": 10.64, "unit": "m"}
+        {
+          "code": "part-1",
+          "name": "地柜",
+          "quantity": 1,
+          "unit": "套"
+        }
       ]
     }
   ]
 }
 ```
 
-## 5. curl 联调示例
+## 5. 供应链产品查询
 
-### 5.1 登录
+### 5.1 接口
+
+```http
+GET /api/v1/su/materials
+Authorization: Bearer <access_token>
+```
+
+该接口供 SU 插件查询当前租户供应链产品和 SKU 信息，用于在插件内选择、校验或展示产品编码、SKU 编码、产品名称、规格、单位、品牌和分类路径。
+
+### 5.2 查询参数
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `keyword` | string | 否 | - | 匹配 SKU 编码、SKU 名称、产品编码、产品名称、产品型号、品牌名称 |
+| `category_id` | string | 否 | - | 按分类筛选 |
+| `brand_id` | string | 否 | - | 按品牌筛选 |
+| `status` | string | 否 | `active` | 按 SKU 状态筛选；默认只查 active SKU |
+| `page` | integer | 否 | `1` | 页码，从 1 开始 |
+| `page_size` | integer | 否 | `20` | 每页数量，最大 100 |
+
+### 5.3 响应示例
+
+```json
+{
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "items": [
+    {
+      "sku_id": "sku-id",
+      "code": "SKU-SU-001",
+      "name": "白橡木饰面板 18mm",
+      "product": {
+        "id": "product-id",
+        "name": "白橡木饰面板",
+        "code": "PROD-SU-001",
+        "model": "BX-18MM-PRO"
+      },
+      "brand": {
+        "id": "brand-id",
+        "name": "示例品牌"
+      },
+      "category_path": [
+        {
+          "id": "category-id",
+          "name": "板材"
+        }
+      ],
+      "spec": "1220x2440x18mm",
+      "unit": "piece",
+      "primary_image_url": null,
+      "status": "active"
+    }
+  ]
+}
+```
+
+插件侧通常优先使用：
+
+- `items[].code`：SKU 编码；
+- `items[].product.id`：产品 ID（可直接作为算量组件的 `project_product_id` 推送）；
+- `items[].product.code`、`items[].product.model`：产品编码与产品型号（`model` 可为 `null`）；
+- `items[].name` 和 `items[].product.name`：展示名称；
+- `items[].spec`、`items[].unit`：规格与单位；
+- `items[].brand`、`items[].category_path`：辅助筛选和展示（注意：无品牌产品 `brand` 为 `null`，暂未设类目的导入产品 `category_path` 为 `[]`，插件解析时需做判空）。
+
+## 6. curl 联调示例
+
+### 6.1 登录
 
 ```sh
 BASE_URL="https://gzzyai.com"
@@ -397,7 +516,7 @@ BASE_URL="https://gzzyai.com"
 curl -sS \
   -H "Content-Type: application/json" \
   -d '{
-    "username": "designer@example.com",
+    "account": "designer@example.com",
     "password": "password",
     "client_id": "su-plugin",
     "tenant_id": "tenant-id"
@@ -405,7 +524,18 @@ curl -sS \
   "$BASE_URL/api/v1/auth/login"
 ```
 
-### 5.2 推送
+### 6.2 查询供应链产品/SKU
+
+```sh
+BASE_URL="https://gzzyai.com"
+ACCESS_TOKEN="<access_token>"
+
+curl -sS \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  "$BASE_URL/api/v1/su/materials?keyword=SKU-SU&page=1&page_size=20"
+```
+
+### 6.3 推送
 
 ```sh
 BASE_URL="https://gzzyai.com"
@@ -421,17 +551,14 @@ curl -sS \
       "code": "XM-001",
       "name": "样板房"
     },
-    "designer_account": "designer@example.com",
     "model_key": "model-001",
     "source_version": "v001",
-    "model_version_no": "V1.0",
-    "update_content": "首次同步模型算量数据",
     "components": []
   }' \
   "$BASE_URL/api/v1/su/quantities"
 ```
 
-## 6. Ruby 插件调用骨架
+## 7. Ruby 插件调用骨架
 
 以下示例只展示 HTTP 调用骨架。生产插件还需要补充密码输入 UI、租户选择 UI、系统安全存储、日志脱敏和重试策略。
 
@@ -464,9 +591,9 @@ module WangjiaSuClient
     [response.code.to_i, parsed_body]
   end
 
-  def self.login(username:, password:, tenant_id: nil)
+  def self.login(account:, password:, tenant_id: nil)
     body = {
-      username: username,
+      account: account,
       password: password,
       client_id: "su-plugin"
     }
@@ -491,15 +618,18 @@ module WangjiaSuClient
 end
 ```
 
-## 7. 错误处理建议
+## 8. 错误处理建议
 
 | HTTP 状态 | 典型 code | 插件处理建议 |
 | --- | --- | --- |
 | `400` | `TENANT_SELECTION_REQUIRED` | 展示租户选择，带 `tenant_id` 重新登录 |
 | `401` | `AUTH_INVALID` 或 token 错误 | 尝试 refresh；refresh 失败则回到登录 |
 | `403` | `WRONG_CLIENT` | 检查登录时是否传了 `client_id=su-plugin` |
-| `403` | `PERMISSION_DENIED` | 提示用户缺少 `quantity:ingest`，联系管理员授权 |
-| `403` | `MODULE_DISABLED` | 提示租户未启用供应链模块 |
+| `403` | `PERMISSION_DENIED` | 提示用户缺少 `quantity:ingest` 或物料目录读取权限，联系管理员授权 |
+| `403` | `MODULE_DISABLED` | 提示租户未启用 `project` 或 `material` 模块 |
+| `403` | `PROJECT_SCOPE_DENIED` | 提示当前账号无权向该 `project.code` 推送算量（需确认项目所属公司或关联设计供应商） |
+| `403` | `CATALOG_SCOPE_DENIED` | 提示供应商账号未绑定可用供应商，无法查询物料 |
+| `422` | `INVALID_PROJECT_PRODUCT` | 停止重试，提示所选 `project_product_id` 无效或已停用，刷新物料后重试 |
 | `422` | `INVALID_QUANTITY_PAYLOAD` | 停止重试，展示 payload 校验错误并记录本地日志 |
 | `429` | `RATE_LIMITED` 或 Nginx 限流 | 指数退避后重试 |
 | `413` | - | payload 超过网关限制，拆分模型或减少单次推送体积 |
@@ -507,9 +637,9 @@ end
 
 注意：FastAPI schema 层校验失败时也会返回 `422`，这类错误可能不会写入平台失败记录。插件侧仍应保留本地失败 payload 摘要，便于排查。
 
-## 8. 插件侧实现要求
+## 9. 插件侧实现要求
 
-### 8.1 Token 存储
+### 9.1 Token 存储
 
 - access token：建议只保存在内存中。
 - refresh token：必须放入系统级安全存储。
@@ -518,7 +648,7 @@ end
   - Linux：libsecret 或桌面环境提供的安全凭据存储。
 - 不要把 token、密码、完整 payload 写入普通日志。
 
-### 8.2 幂等键生成
+### 9.2 幂等键生成
 
 建议格式：
 
@@ -530,9 +660,9 @@ su-<project_code>-<model_guid>-<source_version>
 
 如果用户修改了模型并重新计算，应生成新的 `source_version` 和新的 `idempotency_key`。
 
-推送确认窗口填写的 `model_version_no` 和 `update_content` 也属于业务版本信息：两者任一变化，都应生成新的 `source_version` 和新的 `idempotency_key`。`source_version` 仍使用内容 SHA-256，不直接使用用户输入的版本号，避免同一版本号下内容变化被错误去重。平台内部自动递增的 `version_no` 与插件填写的 `model_version_no` 不是同一个字段。
+如果用户只修改模型版本号或更新内容，也应生成新的 `source_version` 和新的 `idempotency_key`，确保管理端同步记录保留本次填写的元数据。
 
-### 8.3 编码稳定性
+### 9.3 编码稳定性
 
 插件应尽量保证以下编码稳定：
 
@@ -544,14 +674,14 @@ su-<project_code>-<model_guid>-<source_version>
 
 编码越稳定，平台后续版本对比、材料匹配继承和运营复核越可靠。
 
-### 8.4 数值格式
+### 9.4 数值格式
 
 - 面积使用平方米，字段为 `area_m2`。
 - 数量使用数字，不要传带单位的字符串。
 - 单位单独放入 `unit`。
 - decimal 可以用 JSON number，例如 `2.5`，也可以由插件内部按固定精度计算后输出。
 
-### 8.5 超时与重试
+### 9.5 超时与重试
 
 推荐：
 
@@ -561,20 +691,21 @@ su-<project_code>-<model_guid>-<source_version>
 - 401：先 refresh，再重试原请求一次。
 - 403、422：不要自动重试，提示用户或记录本地错误。
 
-## 9. 平台侧联调检查清单
+## 10. 平台侧联调检查清单
 
 插件联调前，平台管理员需要确认：
 
 - 生产域名 HTTPS 可访问：`GET /healthz` 和 `GET /readyz` 通过。
 - 目标租户状态 active。
-- 目标租户启用了 `supply` 模块。
+- 目标租户启用了 `project`（算量推送）和 `material`（物料查询）模块。
 - 插件使用者账号状态 active。
 - 插件使用者是目标租户 active member。
-- 插件使用者绑定的租户角色包含 `quantity:ingest`。
+- 插件使用者绑定的租户角色包含 `quantity:ingest` 和物料目录读取权限（如 `material:read`）。
+- 若为分公司运营或设计供应商账号，目标项目已归属其可见组织或关联到该设计供应商。
 - 插件使用 `client_id=su-plugin` 登录。
 - 插件推送的 `project.code` 与平台项目编号一致。
 
-## 10. 当前实现边界
+## 11. 当前实现边界
 
 当前后端实际接收的 SU payload 以 `apps/api/app/domains/quantity/su_schemas.py` 为准。历史 SU v1 quote 协议已删除，不再支持以下入口或结构：
 
@@ -584,3 +715,32 @@ su-<project_code>-<model_guid>-<source_version>
 - 旧 quote 域表和响应模型
 
 文档中如需扩展设计师、楼栋、空间范围、插件版本、SU 版本等字段，应先同步更新后端 schema、OpenAPI、API client 和 SU 插件契约，再进入联调。
+
+## 附录 A：su-takeoff 插件实现说明
+
+以下为本插件对上述契约的具体取用方式，服务端字段定义以正文为准。
+
+### A.1 登录
+
+- 请求体字段使用 `account`（服务端仍兼容旧字段 `username`，插件已不再发送）。
+- 不发送 `entry_role`；插件登录不受企业入口角色约束。
+
+### A.2 推送 payload
+
+- `idempotency_key = su-v2-<model_key>-<payload_hash[0,16]>`；`source_version = sha256:<payload_hash[0,16]>`（23 字符，服务端列上限 64）。
+- `payload_hash` 基于规范化业务内容（project / model_key / components / `model_version_no` / `update_content`）计算；版本号或更新内容变化即生成新 key。
+- 不发送 `designer_account`：服务端按登录会话自动记录同步设计师账号。
+- 组件数据复用「按组件」页面最终行，只发送确认推送时页面可见的树节点（四个数量列都为 `-` 的节点也发送，`parts` 为空数组），不发送 `faces[]` 明细。
+- 页面面积、长度、体积、件数分别转换为 `parts[]` 的 `面积/m2`、`长度/m`、`体积/m3`、`件数/个`；不发送 `material_tag`（服务端已改为可选）。
+- 组件行有算量标签时，通过 `quantity_tag` 原样传递（复合标签作为整体）；组件关联了项目产品时发送 `project_product_id`。
+
+### A.3 项目与项目产品查询
+
+插件的项目绑定与产品选型使用以下管理端接口（正文 §1.4 未列为插件接口，服务端调整时需同步关注）：
+
+| 方法 | 接口 | 用途 | 权限 |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/supply/projects?keyword=` | 项目绑定页搜索项目 | `project:read` + `project` 模块；按公司 / 设计供应商范围过滤 |
+| `GET` | `/api/v1/supply/projects/{project_id}/products?keyword=` | 组件关联项目产品 | 同上；返回全量列表，不分页（插件传的 `page`/`page_size` 被忽略） |
+
+查询场景的错误通过 `ErrorTranslator.query_message` 翻译（`PERMISSION_DENIED` / `PROJECT_SCOPE_DENIED` / `CATALOG_SCOPE_DENIED` / `MODULE_DISABLED` 等），不复用登录文案。
