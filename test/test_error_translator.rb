@@ -80,4 +80,20 @@ class TestErrorTranslator < Minitest::Test
       SuTakeoff::Api::ErrorTranslator.query_message('Net::ReadTimeout')
     )
   end
+
+  def test_query_expired_session_is_not_reported_as_wrong_password
+    error = SuTakeoff::Api::ApiError.new('Invalid refresh token', status: 401, code: 'AUTH_INVALID')
+
+    assert_equal('登录已过期，请重新登录', SuTakeoff::Api::ErrorTranslator.query_message(error))
+  end
+
+  def test_query_validation_and_rate_limit_do_not_use_login_wording
+    validation = SuTakeoff::Api::ApiError.new('field required', status: 422, code: 'VALIDATION_ERROR')
+    bad_request = SuTakeoff::Api::ApiError.new('bad request', status: 400, code: 'HTTP_400')
+    limited = SuTakeoff::Api::ApiError.new('too many', status: 429, code: 'RATE_LIMITED')
+
+    assert_equal('查询参数不符合接口要求，请调整关键字后重试', SuTakeoff::Api::ErrorTranslator.query_message(validation))
+    assert_equal('查询参数不正确，请调整关键字后重试', SuTakeoff::Api::ErrorTranslator.query_message(bad_request))
+    assert_equal('查询过于频繁，请稍后重试', SuTakeoff::Api::ErrorTranslator.query_message(limited))
+  end
 end

@@ -50,6 +50,13 @@ module SuTakeoff
         'MODULE_DISABLED' => '当前租户未启用项目或物料模块，请联系管理员',
         'PROJECT_NOT_FOUND' => '未找到对应的平台项目，请检查项目编号',
         'PROJECT_BINDING_REQUIRED' => '请先在项目绑定页保存平台项目绑定',
+        'AUTH_INVALID' => '登录已过期，请重新登录',
+        'SESSION_EXPIRED' => '登录已过期，请重新登录',
+        'HTTP_401' => '登录已过期，请重新登录',
+        'VALIDATION_ERROR' => '查询参数不符合接口要求，请调整关键字后重试',
+        'HTTP_400' => '查询参数不正确，请调整关键字后重试',
+        'HTTP_422' => '查询参数不符合接口要求，请调整关键字后重试',
+        'HTTP_429' => '查询过于频繁，请稍后重试',
         'HTTP_403' => '当前账号无权执行该查询，请联系管理员',
         'HTTP_404' => '查询接口或项目不存在，请检查 API 地址和项目绑定'
       }.freeze
@@ -62,11 +69,11 @@ module SuTakeoff
 
         status_code = extract_status_code(error_or_message)
         http_code = status_code && "HTTP_#{status_code}"
-        if status_code && [401, 403, 404].include?(status_code)
+        if status_code && [403, 404].include?(status_code)
           raw = extract_message(error_or_message)
           return raw if chinese?(raw)
-          return QUERY_CODE_MESSAGES[http_code] if QUERY_CODE_MESSAGES.key?(http_code)
         end
+        return QUERY_CODE_MESSAGES[http_code] if http_code && QUERY_CODE_MESSAGES.key?(http_code)
 
         message = login_message(error_or_message)
         message == '登录失败，请稍后重试' ? '查询失败，请稍后重试' : message
