@@ -875,7 +875,7 @@ function buildSkuCell(definitionKeys, data) {
     td.dataset.skuCode = '';
     td.dataset.skuName = '';
     refreshState();
-    dd.style.display = 'none';
+    closeSkuDropdown(td);
     persistSku({
       project_product_id: '', product_id: '', catalog_code: '',
       product_name: '', project_product_code: ''
@@ -1566,6 +1566,37 @@ function fmtNum(n) {
 // ---------------- 项目产品下拉选择（组合框：点击展开列表，支持模糊搜索）----------------
 window._skuReqId = 0;
 window._skuActiveRow = null;
+window._skuOpenCell = null;
+
+function closeSkuDropdown(cell) {
+  if (!cell) return;
+  cell.querySelector('.sku-dropdown').style.display = 'none';
+  cell.querySelector('.u-sku').setAttribute('aria-expanded', 'false');
+  cell._skuActiveIdx = -1;
+  if (window._skuOpenCell === cell) window._skuOpenCell = null;
+}
+
+// 使用视口定位，避免宽面板撑开表格，并在窗口底部自动向上展开。
+function positionSkuDropdown(cell) {
+  if (!cell || !cell.isConnected) return;
+  var dd = cell.querySelector('.sku-dropdown');
+  if (dd.style.display === 'none') return;
+  var rect = cell.querySelector('.u-sku').getBoundingClientRect();
+  var vw = document.documentElement.clientWidth;
+  var vh = document.documentElement.clientHeight;
+  if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) {
+    closeSkuDropdown(cell);
+    return;
+  }
+  var width = Math.min(480, vw - 16);
+  dd.style.width = width + 'px';
+  dd.style.left = Math.max(8, Math.min(rect.left, vw - width - 8)) + 'px';
+  var below = Math.max(0, vh - rect.bottom - 12);
+  var above = Math.max(0, rect.top - 12);
+  var opensBelow = below >= Math.min(360, dd.scrollHeight) || below >= above;
+  dd.style.maxHeight = Math.min(460, opensBelow ? below : above) + 'px';
+  dd.style.top = (opensBelow ? rect.bottom + 4 : rect.top - dd.getBoundingClientRect().height - 4) + 'px';
+}
 
 (function() {
   var bound = false;
@@ -1573,11 +1604,14 @@ window._skuActiveRow = null;
     if (bound) return;
     bound = true;
     document.addEventListener('click', function(e) {
-      document.querySelectorAll('.sku-dropdown').forEach(function(dd) {
-        var tr = dd.closest('tr');
-        if (!tr || !tr.contains(e.target)) dd.style.display = 'none';
-      });
+      var cell = window._skuOpenCell;
+      if (cell && !cell.contains(e.target)) closeSkuDropdown(cell);
     });
+    document.addEventListener('scroll', function(e) {
+      var cell = window._skuOpenCell;
+      if (cell && !cell.querySelector('.sku-dropdown').contains(e.target)) positionSkuDropdown(cell);
+    }, true);
+    window.addEventListener('resize', function() { positionSkuDropdown(window._skuOpenCell); });
   };
 })();
 
@@ -1592,13 +1626,21 @@ function bindSkuAutocomplete(tr, onSelect) {
   tr._skuItems = null;
   tr._skuError = null;
   tr._skuTotal = 0;
+  tr._skuLoadedAt = 0;
   tr._skuActiveIdx = -1;
   tr._skuCategory = '';
   var timer = null;
+  input.setAttribute('aria-label', '搜索项目产品');
+  input.setAttribute('aria-expanded', 'false');
 
   function isOpen() { return dd.style.display !== 'none'; }
-  function openDropdown() { dd.style.display = ''; }
-  function closeDropdown() { dd.style.display = 'none'; tr._skuActiveIdx = -1; }
+  function openDropdown() {
+    if (window._skuOpenCell !== tr) closeSkuDropdown(window._skuOpenCell);
+    window._skuOpenCell = tr;
+    dd.style.display = '';
+    input.setAttribute('aria-expanded', 'true');
+  }
+  function closeDropdown() { closeSkuDropdown(tr); }
 
   // 已选中状态下输入框显示的是标签而非过滤词，此时按空过滤词展示全量候选
   function currentFilter() {
@@ -1625,6 +1667,7 @@ function bindSkuAutocomplete(tr, onSelect) {
 
     var select = document.createElement('select');
     select.className = 'sku-category-filter';
+    select.setAttribute('aria-label', '筛选产品类目');
     var all = document.createElement('option');
     all.value = '';
     all.textContent = '全部类目';
@@ -1646,6 +1689,7 @@ function bindSkuAutocomplete(tr, onSelect) {
       tr._skuCategory = select.value;
       tr._skuActiveIdx = -1;
       render();
+      dd.querySelector('.sku-category-filter').focus();
     });
     bar.appendChild(select);
     return bar;
@@ -1664,16 +1708,19 @@ function bindSkuAutocomplete(tr, onSelect) {
     dd.appendChild(renderFilterBar());
     if (tr._skuItems === null) {
       dd.appendChild(skuInfoOption('加载中…'));
+      positionSkuDropdown(tr);
       return;
     }
     if (tr._skuError) {
       dd.appendChild(skuInfoOption('查询失败：' + tr._skuError));
+      positionSkuDropdown(tr);
       return;
     }
     var kw = currentFilter();
     var filtered = filterItems(tr._skuItems, kw);
     if (filtered.length === 0) {
       dd.appendChild(skuInfoOption(tr._skuCategory ? '当前类目下无匹配产品' : '无匹配产品'));
+      positionSkuDropdown(tr);
       return;
     }
     filtered.forEach(function(it, idx) {
@@ -1687,6 +1734,7 @@ function bindSkuAutocomplete(tr, onSelect) {
       ? '匹配 ' + filtered.length + ' / ' + tr._skuItems.length + ' 条'
       : '共 ' + (tr._skuTotal || tr._skuItems.length) + ' 条';
     dd.appendChild(foot);
+    positionSkuDropdown(tr);
   }
   tr._skuRender = render;
 
@@ -1702,10 +1750,17 @@ function bindSkuAutocomplete(tr, onSelect) {
   function activate() {
     openDropdown();
     render();
-    if (tr._skuItems === null) fetchSkus('');
+    // 图片地址有有效期；再次打开时定期刷新候选，避免长期使用过期签名。
+    if (tr._skuItems === null || Date.now() - tr._skuLoadedAt > 5 * 60 * 1000) fetchSkus('');
   }
   input.addEventListener('focus', activate);
   input.addEventListener('click', activate);
+  dd.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+      input.focus();
+      closeDropdown();
+    }
+  });
 
   // 输入：即时本地模糊过滤 + 防抖请求平台更新候选
   input.addEventListener('input', function() {
@@ -1758,6 +1813,7 @@ window.receiveSkuResults = function(data) {
     tr._skuError = null;
     tr._skuItems = data.items || [];
     tr._skuTotal = data.total || tr._skuItems.length;
+    tr._skuLoadedAt = Date.now();
   }
   tr._skuActiveIdx = -1;
   if (tr._skuRender) tr._skuRender();
@@ -1769,8 +1825,9 @@ function fuzzyFilterSkus(items, kw) {
   var sub = [], fuzzy = [];
   items.forEach(function(it) {
     var displayCode = it.project_product_code || it.code || it.catalog_code || '';
-    var t = (displayCode + ' ' + (it.name || '') + ' ' + (it.spec || '') + ' ' +
-             ((it.brand && it.brand.name) || '') + ' ' + (it.category_name || '')).toLowerCase();
+    var t = [displayCode, it.catalog_code, it.name, it.spec, it.unit,
+      (it.brand && it.brand.name), it.category_name, (it.tag_names || []).join(' ')]
+      .join(' ').toLowerCase();
     if (t.indexOf(q) >= 0) sub.push(it);
     else if (skuSubsequenceMatch(t, q)) fuzzy.push(it);
   });
@@ -1793,10 +1850,41 @@ function skuInfoOption(text) {
   return div;
 }
 
-// 项目产品选项：主行 = 项目产品自定义编号 + 名称，副行 = 规格 / 品牌 / 分类
+// 项目产品选项：缩略图、编号与名称，以及平台提供的产品资料。
+function skuUnitLabel(unit) {
+  var labels = { piece: '件', set: '套', m: '米', m2: '平方米', m3: '立方米', box: '箱' };
+  return labels[unit] || unit;
+}
+
 function skuOption(item, tr) {
   var div = document.createElement('div');
-  div.className = 'sku-opt';
+  div.className = 'sku-opt sku-product';
+
+  var picture = document.createElement('div');
+  picture.className = 'sku-product-picture';
+  var placeholder = document.createElement('span');
+  placeholder.className = 'sku-picture-placeholder';
+  placeholder.textContent = '暂无图片';
+  picture.appendChild(placeholder);
+  var imageUrl = String(item.primary_image_url || '').trim();
+  if (/^https?:\/\//i.test(imageUrl)) {
+    var img = document.createElement('img');
+    img.alt = item.name || '产品图片';
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    img.onload = function() { placeholder.style.display = 'none'; };
+    img.onerror = function() {
+      img.style.display = 'none';
+      placeholder.textContent = '图片不可用';
+      placeholder.style.display = '';
+    };
+    img.src = imageUrl;
+    picture.appendChild(img);
+  }
+  div.appendChild(picture);
+
+  var content = document.createElement('div');
+  content.className = 'sku-product-content';
 
   var main = document.createElement('div');
   main.className = 'sku-opt-main';
@@ -1805,23 +1893,50 @@ function skuOption(item, tr) {
   code.textContent = item.project_product_code || item.code || item.catalog_code || '(无编号)';
   main.appendChild(code);
   if (item.name) {
-    var name = document.createElement('span');
+    var name = document.createElement('div');
     name.className = 'sku-opt-name';
     name.textContent = item.name;
     main.appendChild(name);
   }
-  div.appendChild(main);
+  content.appendChild(main);
 
   var subParts = [];
-  if (item.spec) subParts.push(item.spec);
   if (item.brand && item.brand.name) subParts.push(item.brand.name);
   if (item.category_name) subParts.push(item.category_name);
   if (subParts.length > 0) {
     var sub = document.createElement('div');
     sub.className = 'sku-opt-sub';
     sub.textContent = subParts.join(' · ');
-    div.appendChild(sub);
+    content.appendChild(sub);
   }
+
+  var details = [];
+  if (item.spec) details.push('规格：' + item.spec);
+  if (item.unit) details.push('单位：' + item.unit.split(' / ').map(skuUnitLabel).join(' / '));
+  if (details.length) {
+    var specs = document.createElement('div');
+    specs.className = 'sku-opt-details';
+    specs.textContent = details.join(' · ');
+    content.appendChild(specs);
+  }
+  if (item.catalog_code && item.project_product_code && item.catalog_code !== item.project_product_code) {
+    var catalog = document.createElement('div');
+    catalog.className = 'sku-opt-sub';
+    catalog.textContent = '目录编号：' + item.catalog_code;
+    content.appendChild(catalog);
+  }
+  if (item.tag_names && item.tag_names.length) {
+    var tags = document.createElement('div');
+    tags.className = 'sku-product-tags';
+    item.tag_names.forEach(function(tag) {
+      var badge = document.createElement('span');
+      badge.className = 'sku-product-tag';
+      badge.textContent = tag;
+      tags.appendChild(badge);
+    });
+    content.appendChild(tags);
+  }
+  div.appendChild(content);
 
   div.onclick = function() {
     var input = tr.querySelector('.u-sku');
@@ -1830,7 +1945,7 @@ function skuOption(item, tr) {
     tr.dataset.skuId = item.project_product_id || item.product_id || item.sku_id || '';
     tr.dataset.skuCode = displayCode;
     tr.dataset.skuName = item.name || '';
-    tr.querySelector('.sku-dropdown').style.display = 'none';
+    closeSkuDropdown(tr);
     if (tr._skuOnSelect) tr._skuOnSelect(item);
   };
   return div;

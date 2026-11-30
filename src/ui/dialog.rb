@@ -899,27 +899,7 @@ module SuTakeoff
     end
 
     def normalize_project_products(result)
-      products = result.is_a?(Hash) ? Array(result['items']) : Array(result)
-      products.each_with_object([]) do |item, normalized|
-        next unless item.is_a?(Hash)
-
-        catalog_code = item['catalog_code'].to_s.strip
-        project_product_code = item['project_product_code'].to_s.strip
-        normalized << {
-          'project_product_id' => item['id'],
-          'product_id' => item['product_id'],
-          'catalog_code' => catalog_code.empty? ? nil : catalog_code,
-          'product_name' => item['product_name'],
-          'project_product_code' => project_product_code.empty? ? nil : project_product_code,
-          # 前端下拉沿用 code/name 字段，但 code 必须显示项目自定义编号，
-          # 不能回退到产品目录编号（catalog_code）。
-          'code' => project_product_code.empty? ? catalog_code : project_product_code,
-          'name' => item['product_name'],
-          'category_name' => item['category_name'],
-          'brand' => { 'name' => item['brand_name'] },
-          'tag_names' => item['tag_names'] || []
-        }
-      end
+      Api::ProjectProductNormalizer.normalize(result, base_url: api_config['base_url'])
     end
 
     def save_project_binding(json)

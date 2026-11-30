@@ -33,6 +33,7 @@ module SuTakeoff
     'src/api/error_translator',
     'src/api/http_response',
     'src/api/api_client',
+    'src/api/project_product_normalizer',
     'src/api/credential_store',
     'src/api/auth_session',
     'src/api/project_binding',
