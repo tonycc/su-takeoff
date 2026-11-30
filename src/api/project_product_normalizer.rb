@@ -23,13 +23,20 @@ module SuTakeoff
             'name' => item['product_name'],
             'category_name' => item['category_name'],
             'brand' => { 'name' => item['brand_name'] },
-            'tag_names' => item['tag_names'] || [],
+            'tag_names' => tag_names(item['tag_names']),
             'spec' => optional_text(item['spec']),
             'unit' => optional_text(item['unit']),
             'primary_image_url' => image_url(item['primary_image_url'], base_url) ||
                                    image_url(item['image_url'], base_url)
           }
         end
+      end
+
+      # 前端对标签调用 join/forEach，非数组或非字符串元素一律剔除。
+      def tag_names(value)
+        return [] unless value.is_a?(Array)
+
+        value.map { |tag| optional_text(tag) }.compact
       end
 
       def optional_text(value)

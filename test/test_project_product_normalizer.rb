@@ -78,4 +78,11 @@ class TestProjectProductNormalizer < Minitest::Test
     assert_nil row['unit']
     assert_nil row['primary_image_url']
   end
+
+  def test_tag_names_are_always_an_array_of_text
+    assert_equal [], normalize([product.merge('tag_names' => '精装交付')]).first['tag_names']
+    assert_equal [], normalize([product.merge('tag_names' => nil)]).first['tag_names']
+    assert_equal ['精装交付', '样板间'],
+                 normalize([product.merge('tag_names' => [' 精装交付 ', 1, nil, '', '样板间'])]).first['tag_names']
+  end
 end

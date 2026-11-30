@@ -1627,6 +1627,8 @@ function bindSkuAutocomplete(tr, onSelect) {
   tr._skuError = null;
   tr._skuTotal = 0;
   tr._skuLoadedAt = 0;
+  tr._skuRequestedAt = 0;
+  tr._skuSuppressActivate = false;
   tr._skuActiveIdx = -1;
   tr._skuCategory = '';
   var timer = null;
@@ -1739,6 +1741,7 @@ function bindSkuAutocomplete(tr, onSelect) {
   tr._skuRender = render;
 
   function fetchSkus(keyword) {
+    tr._skuRequestedAt = Date.now();
     window._skuReqId += 1;
     window._skuActiveRow = tr;
     callSketchUp('search_skus', JSON.stringify({
@@ -1748,17 +1751,23 @@ function bindSkuAutocomplete(tr, onSelect) {
 
   // 点击/聚焦：展开下拉；首次打开时拉取默认列表
   function activate() {
+    if (tr._skuSuppressActivate) return;
     openDropdown();
     render();
     // 图片地址有有效期；再次打开时定期刷新候选，避免长期使用过期签名。
-    if (tr._skuItems === null || Date.now() - tr._skuLoadedAt > 5 * 60 * 1000) fetchSkus('');
+    // 一次点击会先后触发 focus 与 click，刚发出的请求未返回前不再重复请求。
+    var now = Date.now();
+    var stale = tr._skuItems === null || now - tr._skuLoadedAt > 5 * 60 * 1000;
+    if (stale && now - tr._skuRequestedAt > 10 * 1000) fetchSkus('');
   }
   input.addEventListener('focus', activate);
   input.addEventListener('click', activate);
   dd.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
-      input.focus();
+      // 焦点移回输入框会触发 focus → activate，需屏蔽，否则会重新打开并请求。
       closeDropdown();
+      tr._skuSuppressActivate = true;
+      try { input.focus(); } finally { tr._skuSuppressActivate = false; }
     }
   });
 
