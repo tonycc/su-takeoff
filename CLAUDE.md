@@ -94,11 +94,12 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 
 - **`api_error.rb`** — `ApiError < StandardError`，字段 `status/code/details/retryable/body`。所有 HTTP 错误统一转为此异常。
 - **`http_response.rb`** — `HttpResponse` 值对象（status/body/headers），`ApiClient` 内部使用。
-- **`api_client.rb`** — HTTP 客户端。6 个接口：`login` / `refresh` / `logout` / `me`（`/identity/me`）/ `push_quantities` / `materials`（`GET /api/v1/su/materials` 供应链 SKU/产品查询，支持 `keyword`/`category_id`/`brand_id`/`status`/`page`/`page_size`）。超时配置：连接 10s、登录 30s、推送 120s。`normalize_base_url` 在 `environment=production` 时强制 HTTPS。支持 `transport:` 注入（测试用 mock）。
+- **`api_client.rb`** — HTTP 客户端。8 个接口：`login`（请求体字段 `account`，服务端兼容旧 `username`）/ `refresh` / `logout` / `me`（`/identity/me`）/ `push_quantities` / `materials`（`GET /api/v1/su/materials` 供应链 SKU/产品查询，支持 `keyword`/`category_id`/`brand_id`/`status`/`page`/`page_size`）/ `projects`、`project_products`（管理端 `GET /api/v1/supply/projects[/{id}/products]`，供项目绑定与组件关联项目产品；非契约推荐的插件接口，需 `project:read`，产品列表不分页）。超时配置：连接 10s、登录 30s、推送 120s。`normalize_base_url` 在 `environment=production` 时强制 HTTPS。支持 `transport:` 注入（测试用 mock）。
 - **`credential_store.rb`** — Token 安全存储抽象。`CredentialStore.default` 按平台分派：macOS → `MacOSKeychainStore`（系统 Keychain），其他 → `UnavailableStore`（降级为进程内会话）。`MemoryCredentialStore` 供测试。**当前仅实现 macOS Keychain，Windows Credential Manager 未实现**。
 - **`auth_session.rb`** — 会话状态机。状态：`signed_out → authenticating → signed_in / tenant_selection_required / error`。`login` 支持多租户（`TENANT_SELECTION_REQUIRED` 时返回租户列表）；`restore` 从安全存储恢复会话；`refresh!` 刷新 access_token；`with_access_token_retry` 401 单次重试（防循环）；`can_push?` 校验 `quantity:ingest` 权限。access_token 存内存，refresh_token 存 CredentialStore。
 - **`project_binding.rb`** — 项目绑定，持久化到模型 `AttributeDictionary`（`su_takeoff_cloud` / `binding`）。字段：`project_code` / `project_name` / `model_key`（自动生成 UUID）/ `last_payload_hash` / `last_idempotency_key` / `last_sheet_id` / `last_model_version_id` / `last_synced_at`。`mark_synced!` 在推送成功后更新。
-- **`quantity_payload_builder.rb`** — 消费 Scanner 结果 + 组件映射 + Policy + Binding，输出 `BuildResult(payload, payload_hash, issues)`。稳定编码：`c-<SHA256[0,16]>` / `f-<SHA256[0,16]>` / `p-<SHA256[0,16]>`（前缀区分 component/face/part）。规范化：按 code 排序、4 位小数、洞口扣减。`payload_hash = SHA256(JSON)`，用于幂等。**注意：face/part 已不再含 `material_tag`（材质映射已删除），而服务端契约仍必填 `material_tag`，故当前推送会返回 422；改用组件级产品 code 关联的推送重构另立任务。**
+- **`quantity_payload_builder.rb`** — 消费 Scanner 结果 + 组件映射 + Policy + Binding，输出 `BuildResult(payload, payload_hash, issues)`。稳定编码：`c-<SHA256[0,16]>` / `f-<SHA256[0,16]>` / `p-<SHA256[0,16]>`（前缀区分 component/face/part）。规范化：按 code 排序、4 位小数、洞口扣减。`payload_hash = SHA256(JSON)`，用于幂等。组件级发送 `quantity_tag` / `project_product_id`，顶层发送 `model_version_no` / `update_content`（参与 hash）；不发送 `material_tag`（服务端已改为可选）与 `designer_account`（服务端按登录会话自动记录）。
+- **`error_translator.rb`** — 错误文案翻译。`login_message` 用于登录/会话场景；`query_message` 用于项目/项目产品/物料查询场景（`PERMISSION_DENIED` / `PROJECT_SCOPE_DENIED` / `CATALOG_SCOPE_DENIED` / `MODULE_DISABLED` 等不得复用"不能使用插件"的登录文案）。推送错误码文案在前端 `cloud_sync.js#cloudSyncMessage`。
 - **`sync_outbox.rb`** — 失败推送的发件箱。按 `idempotency_key` 哈希命名 JSON 文件，`upsert` / `delete` / `all` / `find`。限制：最多 50 条 / 10MB。同一 key 只保留一条（保留原始 `created_at`）。
 - **`quantity_sync_service.rb`** — 推送编排。`busy` 锁防并发；`build_payload` → `do_push_built`（401 重试 via `with_access_token_retry`）→ 退避重试（1/2/4 秒 + 抖动，最多 3 次）→ 成功更新 binding / 失败写 outbox。返回 `SyncResult(success, payload, payload_hash, issues, response, error, attempts, outbox_record)`。
 
@@ -183,7 +184,7 @@ Scanner → WorkbenchPresenter → JSON → frontend _workbench → renderPositi
 - **新增命名约定策略（如 龙骨/防水）**：写一个继承 `SolidLinear` 或对应基类的 Strategy，`Builtin.register_all!` 注册（不传 `default_for` 避免冲突）；或写进 `data/strategies.json` 复用现有 base。注意：策略自动匹配（原 3.5 档）已移除，名称/图层匹配需通过**算量标签**或**图层规则**触发；Scanner 容器级 `find_container_strategy` 仍会对带 match_rules 的策略调用 `matches?`（当前无此类策略，休眠）。
 - **新增长度算法**：写一个 `LengthCalculators::Base` 子类实现 `compute`，在专用 Strategy 中持有实例 + 暴露 `compute_length(entity, ctx)`；Scanner `compute_length_via_strategy` 会自动接管。
 - **Scanner `collect_container`（~110 行）是容器决议的核心**。修改时注意 5 条分支（复合标签 / aggregate / try_emit_solid / 纯边线 / 下钻）的互斥与顺序。
-- **新增 API 接口**：在 `ApiClient` 中添加方法（参照现有 6 个接口的模式），`AuthSession` 或 `QuantitySyncService` 中编排调用。所有 HTTP 错误统一转 `ApiError`。测试通过 `transport:` mock 注入，不发真实请求。
+- **新增 API 接口**：在 `ApiClient` 中添加方法（参照现有接口的模式），`AuthSession` 或 `QuantitySyncService` 中编排调用。所有 HTTP 错误统一转 `ApiError`。测试通过 `transport:` mock 注入，不发真实请求。
 - **Payload 字段变更**：修改 `QuantityPayloadBuilder` 时注意稳定编码（code 排序 + 4 位小数 + SHA256 幂等 hash）。任何字段变更都会改变 `payload_hash`，触发重新推送。设计文档 §7 和契约文档 `su-plugin-integration.md` 是字段定义的权威来源。
 - **CredentialStore 平台扩展**：当前仅实现 macOS Keychain（`security` CLI）。新增平台需继承 `CredentialStore` 基类实现 `read/write/delete`，并在 `CredentialStore.default` 中注册平台判断。
 

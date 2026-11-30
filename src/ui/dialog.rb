@@ -794,7 +794,7 @@ module SuTakeoff
             @dialog.execute_script("window.receiveProjectResults(#{payload})") rescue nil
           end
         rescue => e
-          err = JSON.generate({ req_id: req_id, error: login_error_message(e) })
+          err = JSON.generate({ req_id: req_id, error: query_error_message(e) })
           run_on_ui_thread do
             @project_search_pending = [@project_search_pending.to_i - 1, 0].max
             @dialog.execute_script("window.receiveProjectResults(#{err})") rescue nil
@@ -811,7 +811,7 @@ module SuTakeoff
       binding = Api::ProjectBinding.load(Sketchup.active_model)
       unless binding.valid_project?
         error = Api::ApiError.new('请先在项目绑定页保存平台项目绑定', code: 'PROJECT_BINDING_REQUIRED')
-        payload = JSON.generate({ req_id: req_id, error: login_error_message(error) })
+        payload = JSON.generate({ req_id: req_id, error: query_error_message(error) })
         @dialog.execute_script("window.receiveSkuResults(#{payload})")
         return
       end
@@ -855,7 +855,7 @@ module SuTakeoff
             @dialog.execute_script("window.receiveSkuResults(#{payload})") rescue nil
           end
         rescue => e
-          err = JSON.generate({ req_id: req_id, error: login_error_message(e) })
+          err = JSON.generate({ req_id: req_id, error: query_error_message(e) })
           run_on_ui_thread do
             @sku_search_pending = [@sku_search_pending.to_i - 1, 0].max
             @dialog.execute_script("window.receiveSkuResults(#{err})") rescue nil
@@ -986,8 +986,7 @@ module SuTakeoff
         hierarchy: @last_scan[:hierarchy],
         model_version_no: push_metadata[:model_version_no],
         update_content: push_metadata[:update_content],
-        visible_component_paths: push_metadata[:visible_component_paths],
-        designer_account: auth_session.account
+        visible_component_paths: push_metadata[:visible_component_paths]
       ).build
 
       unless build.issues.empty?
@@ -1006,7 +1005,6 @@ module SuTakeoff
       sync_policy = PluginState.instance.takeoff_policy
       sync_component_sku = PluginState.instance.component_sku
       sync_hierarchy = @last_scan[:hierarchy]
-      sync_designer_account = auth_session.account
 
       Thread.new do
         puts "[SuTakeoff] cloud_push: POST #{api_config['base_url']}#{Api::ApiClient::QUANTITIES_PATH}"
@@ -1019,8 +1017,7 @@ module SuTakeoff
           policy: sync_policy,
           persist_success: false,
           component_sku: sync_component_sku,
-          hierarchy: sync_hierarchy,
-          designer_account: sync_designer_account
+          hierarchy: sync_hierarchy
         )
         result = sync.push_built(build)
         puts "[SuTakeoff] cloud_push: finished success=#{result.success?} attempts=#{result.attempts} code=#{result.error&.code}"
@@ -1336,6 +1333,14 @@ module SuTakeoff
         Api::ErrorTranslator.login_message(error_or_message)
       else
         error_or_message.respond_to?(:message) ? error_or_message.message.to_s : error_or_message.to_s
+      end
+    end
+
+    def query_error_message(error)
+      if defined?(Api::ErrorTranslator)
+        Api::ErrorTranslator.query_message(error)
+      else
+        error.respond_to?(:message) ? error.message.to_s : error.to_s
       end
     end
 
