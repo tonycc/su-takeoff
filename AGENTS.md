@@ -49,20 +49,20 @@ ruby tools/pack_rbz.rb    # 根据 VERSION 生成 su-takeoff-v<version>.rbz
 
 ### Strategy 架构（`src/strategies/`）
 
-每个量纲背后都是一个 `Strategy` 对象，封装：`name`（Symbol）、`method`（量纲）、`default_unit`、`match_rules`（自动匹配规则）、`aggregate(items, ctx)`（Presenter 累加）以及可选的 `emit_from_container` / `compute_length`。新增计量方式只需写一个 Strategy 类 + 在 Builtin 注册。
+每个量纲背后都是一个 `Strategy` 对象，封装：`name`（Symbol）、`method`（量纲）、`default_unit`、`match_rules`（匹配规则，仅用于挑选专用长度算法）、`aggregate(items, ctx)`（Presenter 累加）以及可选的 `emit_from_container` / `compute_length`。新增计量方式只需写一个 Strategy 类 + 在 Builtin 注册。
 
 - **`base.rb`** — 抽象基类。`matches?(item, context)` 支持四种规则：`definition_name_includes`（关键字数组）/ `definition_name_pattern`（String 或 Regexp）/ `layer`（图层名数组）/ `unit`（unit 数组）；无规则的策略不自动匹配。**不参与计量方式判定**，目前只被 Scanner `compute_length_via_strategy` 用来为已判定为 `:length` 的容器挑选专用长度算法（内置策略均无规则，该路径当前不生效）。
 - **`registry.rb`** — 实例化 Registry。`register(strategy, default_for: nil)` 注册策略，可选标记为某 method 的默认；`get(name)` / `default_for(method)` / `all` 检索；DI 友好。类方法 `Registry.register/get/...` 委托给 `Registry.global` 单例，向后兼容。`Registry.reset!` 重置 global，测试用。
 - **7 个内置策略**：
   - `FaceArea`（:area，默认）— `aggregate` 含洞口扣减
   - `FaceLinear`（:length）— 启发式线材，`qty_length || height` 兜底
-  - `InstanceCount`（:count，非默认）— 整件计数；默认 `:count` 由 `SolidCount` 承担，保留供 `strategies.json` 变体复用
+  - `InstanceCount`（:count，非默认）— 整件计数；当前不被计量或汇总选用（默认 `:count` 由 `SolidCount` 承担），仅保留注册
   - `SolidVolume`（:volume，默认）
   - `SolidLinear`（:length，默认）
   - `SolidCount`（:count，默认）
   - `Skip`（:skip，默认）— 占位，主流程过滤不调 aggregate
 - **`builtin.rb`** — `register_all!` 在 PluginState 初始化时调用一次。
-- **`loader.rb`** — 从 `data/strategies.json` 加载用户变体。每个 entry 形如 `{ "name": { "base_strategy": "solid_linear", "match_rules": {...} } }`，复用 base 的实现但用自定义名与规则。通过公开的 keyword 构造注入（`base.class.new(name:, match_rules:)`），无反射。
+- **`loader.rb`** — 从 `data/strategies.json` 加载用户变体。每个 entry 形如 `{ "name": { "base_strategy": "solid_linear", "match_rules": {...} } }`，复用 base 的实现但用自定义名与规则。通过公开的 keyword 构造注入（`base.class.new(name:, match_rules:)`），无反射。**当前变体不影响任何算量结果**：计量与汇总只用默认策略和固定名称策略，变体也没有 `compute_length`；带非空 `match_rules` 的变体加载时会打印警告。
 
 ### 长度算法库（`src/length_calculators/`）
 
@@ -124,7 +124,7 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 
 - `config.json` — 标签定义、图层规则、启发式阈值
 - `component_sku_mapping.json` — 组件产品关联的本地副本（未纳入版本库；模型 AttributeDictionary 优先）
-- `strategies.json` — 用户自定义 Strategy 变体（base_strategy + match_rules）。当前为空 `{}`（原名称匹配变体已随策略自动匹配机制移除）
+- `strategies.json` — 用户自定义 Strategy 变体（base_strategy + match_rules）。当前为空 `{}`；按组件名匹配已移除，变体目前不影响算量结果（见 `loader.rb`）
 - `api_config.json` — 云端同步环境配置：`environment` / `base_url`（当前 `production` / `https://gzzyai.com`）/ `development_base_url`（开发 loader 加载时使用，当前 `http://127.0.0.1:8001`）。`environment=production` 时 ApiClient 强制 HTTPS，前端不可覆盖 Base URL。
 
 配置优先级：模型 AttributeDictionary（随 SKP 文件走）> `data/` JSON 文件 > 默认值。
@@ -181,7 +181,7 @@ Scanner → WorkbenchPresenter → JSON → frontend _workbench → renderPositi
 ## 扩展须知
 
 - **新增计量方式（如 weight/kg）**：写一个 `Strategy` 子类（实现 `aggregate`，可选 `emit_from_container`/`compute_length`），在 `Builtin.register_all!` 中 `register(..., default_for: :weight)` 注册；`TakeoffPolicy::METHODS` 加新枚举值；`unit_for` / `pick_primary` 等自动通过 `Registry.default_for(method).default_unit` 获取单位。前端 JS 仍需手工加显示列。
-- **新增命名约定策略（如 龙骨/防水）**：写一个继承 `SolidLinear` 或对应基类的 Strategy，`Builtin.register_all!` 注册（不传 `default_for` 避免冲突）；或写进 `data/strategies.json` 复用现有 base。注意：组件名不再触发计量方式（策略自动匹配与 Scanner `find_container_strategy` 均已删除），计量方式只能通过**算量标签**或**图层规则**指定；`match_rules` 仅用于为 `:length` 容器挑选专用长度算法（见「新增长度算法」）。
+- **按组件名约定的特殊处理（如 龙骨/防水）**：不再支持。组件名不触发计量方式（策略自动匹配与 Scanner `find_container_strategy` 均已删除），计量方式只能通过**算量标签**或**图层规则**指定；`data/strategies.json` 变体也不会生效。如需为某类 `:length` 容器使用专用长度算法，见「新增长度算法」。
 - **新增长度算法**：写一个 `LengthCalculators::Base` 子类实现 `compute`，在专用 Strategy 中持有实例 + 暴露 `compute_length(entity, ctx)`；Scanner `compute_length_via_strategy` 会自动接管。
 - **Scanner `collect_container`（~110 行）是容器决议的核心**。修改时注意 4 条分支（复合标签 / try_emit_solid / 纯边线 / 下钻）的互斥与顺序。
 - **新增 API 接口**：在 `ApiClient` 中添加方法（参照现有接口的模式），`AuthSession` 或 `QuantitySyncService` 中编排调用。所有 HTTP 错误统一转 `ApiError`。测试通过 `transport:` mock 注入，不发真实请求。
