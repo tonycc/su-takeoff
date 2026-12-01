@@ -106,45 +106,34 @@ td { padding: 6px; border: 1px solid #45475a; }
 .cloud-hint { color: #6c7086; margin-top: 10px; line-height: 1.6; }
 .cloud-warn { color: #f9e2af; }
 .cloud-error { color: #f38ba8; }
-.cloud-project-head {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; margin-bottom: 8px; max-width: 760px;
-}
-.cloud-binding-current { margin: 0 0 8px; color: #bac2de; line-height: 1.8; }
+.cloud-project-toolbar { margin-bottom: 10px; }
+.cloud-binding-current { color: #bac2de; font-size: 12px; }
 .cloud-binding-current strong { color: #cdd6f4; }
 .cloud-binding-none { color: #f9e2af; }
-.cloud-project-filter {
-  display: block; width: 100%; max-width: 760px; box-sizing: border-box;
-  margin-bottom: 8px; padding: 6px 8px;
-  background: #1e1e2e; color: #cdd6f4;
-  border: 1px solid #45475a; border-radius: 4px;
-}
-.cloud-project-list {
-  max-width: 760px; max-height: 360px; overflow-y: auto;
-  border: 1px solid #45475a; border-radius: 6px; background: #1e1e2e;
-}
-.cloud-project-row {
-  display: flex; align-items: center; gap: 12px;
-  padding: 8px 10px; border-left: 3px solid transparent;
-}
-.cloud-project-info { flex: 1; min-width: 0; }
-.cloud-project-ops { flex: 0 0 auto; display: flex; gap: 6px; }
-.cloud-project-ops button, .cloud-link-btn { padding: 4px 10px; font-size: 12px; }
-.panel button.cloud-danger-btn { color: #f38ba8; border-color: #6b3a4a; }
-.panel button.cloud-danger-btn:hover { background: #45273a; }
-.cloud-project-row + .cloud-project-row { border-top: 1px solid #313244; }
-.cloud-project-row:hover { background: #2a2b3d; }
-.cloud-project-row.bound { background: #263329; border-left-color: #a6e3a1; }
-.cloud-project-main { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.cloud-project-code { font-weight: 600; color: #89b4fa; }
-.cloud-project-name { color: #cdd6f4; }
+.cloud-project-search { flex: 0 1 240px; }
+.cloud-project-table td { vertical-align: middle; color: #cdd6f4; }
+.cloud-project-table tbody tr:hover td { background: #2a2b3d; }
+.cloud-project-table tr.bound td { background: #263329; }
+.cloud-project-table tr.bound:hover td { background: #2c3a30; }
+.cloud-project-code { font-weight: 600; color: #89b4fa !important; white-space: nowrap; }
+.cloud-project-address { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-project-ops { white-space: nowrap; }
 .cloud-project-badge {
-  padding: 0 6px; border-radius: 3px; font-size: 11px;
+  margin-left: 4px; padding: 0 6px; border-radius: 3px; font-size: 11px;
   background: #2f4a3a; color: #a6e3a1;
 }
-.cloud-project-sub { margin-top: 3px; font-size: 12px; color: #9399b2; overflow-wrap: anywhere; }
-.cloud-project-empty { padding: 10px; color: #6c7086; }
-.cloud-binding-current .cloud-link-btn { margin-left: 6px; }
+.cloud-row-btn {
+  padding: 3px 10px; margin-right: 4px; font-size: 12px;
+  border: 1px solid #45475a; border-radius: 4px;
+  background: #313244; color: #cdd6f4; cursor: pointer;
+}
+.cloud-row-btn:hover { background: #45475a; }
+.cloud-row-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.cloud-row-btn.cloud-danger-btn { color: #f38ba8; border-color: #6b3a4a; }
+.cloud-row-btn.cloud-danger-btn:hover { background: #45273a; }
+.cloud-binding-current .cloud-row-btn { margin-left: 6px; }
+.cloud-project-empty-row td { text-align: center; color: #6c7086; padding: 16px 6px; }
+.cloud-project-footer { margin-top: 4px; }
 .cloud-model-key {
   display: block;
   min-width: 0;
