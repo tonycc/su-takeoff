@@ -245,6 +245,17 @@ class TestApiClient < Minitest::Test
     assert_equal '100', query['page_size']
   end
 
+  def test_project_product_filter_options_uses_filter_options_path
+    transport = Transport.new(FakeResponse.new('200', '{"categories":[],"category_groups":[],"brands":[],"tags":[]}'))
+    client = SuTakeoff::Api::ApiClient.new(base_url: 'https://api.example.com', transport: transport)
+
+    client.project_product_filter_options(access_token: 'tok', project_id: 'project-1')
+
+    call = transport.calls.first
+    assert_equal '/api/v1/supply/projects/project-1/products/filter-options', call[:uri].path
+    assert_equal 'Bearer tok', call[:request]['Authorization']
+  end
+
   def test_project_products_requires_project_id
     client = SuTakeoff::Api::ApiClient.new(base_url: 'https://api.example.com', transport: Transport.new)
 

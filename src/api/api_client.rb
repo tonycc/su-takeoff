@@ -83,13 +83,15 @@ module SuTakeoff
       end
 
       def project_products(access_token:, project_id:, keyword: nil, page: 1, page_size: 100)
-        id = project_id.to_s.strip
-        raise ArgumentError, 'project_id 不能为空' if id.empty?
-        raise ArgumentError, 'project_id 格式无效' unless id.match?(/\A[A-Za-z0-9._-]+\z/)
-
-        get("#{PROJECTS_PATH}/#{id}/products",
+        get("#{PROJECTS_PATH}/#{checked_project_id(project_id)}/products",
             access_token: access_token,
             params: { 'keyword' => keyword, 'page' => page, 'page_size' => page_size })
+      end
+
+      # 产品库筛选项：一级/二级目录（category_groups）、品牌、标签。
+      def project_product_filter_options(access_token:, project_id:)
+        get("#{PROJECTS_PATH}/#{checked_project_id(project_id)}/products/filter-options",
+            access_token: access_token)
       end
 
       def get(path, access_token: nil, params: nil, read_timeout: @read_timeout)
@@ -128,6 +130,14 @@ module SuTakeoff
       end
 
       private
+
+      def checked_project_id(project_id)
+        id = project_id.to_s.strip
+        raise ArgumentError, 'project_id 不能为空' if id.empty?
+        raise ArgumentError, 'project_id 格式无效' unless id.match?(/\A[A-Za-z0-9._-]+\z/)
+
+        id
+      end
 
       def normalize_base_url(base_url, environment)
         uri = URI.parse(base_url.to_s)

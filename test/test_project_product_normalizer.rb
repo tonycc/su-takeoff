@@ -85,4 +85,25 @@ class TestProjectProductNormalizer < Minitest::Test
     assert_equal ['精装交付', '样板间'],
                  normalize([product.merge('tag_names' => [' 精装交付 ', 1, nil, '', '样板间'])]).first['tag_names']
   end
+
+  def test_filter_options_keep_two_level_groups_and_tags
+    result = SuTakeoff::Api::ProjectProductNormalizer.normalize_filter_options(
+      'category_groups' => [
+        { 'name' => '卫浴', 'children' => ['龙头', ' 花洒 ', '龙头', nil] },
+        { 'name' => '灯具', 'children' => [] },
+        { 'name' => ' ', 'children' => ['无名'] },
+        'invalid'
+      ],
+      'tags' => ['精装交付', ' 样板间 ', 1, '精装交付']
+    )
+
+    assert_equal [{ 'name' => '卫浴', 'children' => %w[龙头 花洒] },
+                  { 'name' => '灯具', 'children' => ['灯具'] }], result['category_groups']
+    assert_equal %w[精装交付 样板间], result['tags']
+  end
+
+  def test_filter_options_tolerate_invalid_response
+    assert_equal({ 'category_groups' => [], 'tags' => [] },
+                 SuTakeoff::Api::ProjectProductNormalizer.normalize_filter_options(nil))
+  end
 end

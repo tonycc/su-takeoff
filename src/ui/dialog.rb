@@ -825,8 +825,17 @@ module SuTakeoff
                       else
                         # 平台已统一产品库：任意可见项目的产品列表都返回全部产品，
                         # 未绑定项目时借用第一个可见项目查询；推送只使用 product_id，与该项目无关。
-                        normalize_projects(api_client.projects(access_token: token)).find do |item|
-                          !item['id'].to_s.strip.empty?
+                        # 缓存借用的项目，避免每次查产品库都多一次项目列表请求。
+                        account = auth_session.account.to_s
+                        cached = @sku_fallback_project
+                        if cached && cached[:account] == account
+                          { 'id' => cached[:id] }
+                        else
+                          fallback = normalize_projects(api_client.projects(access_token: token)).find do |item|
+                            !item['id'].to_s.strip.empty?
+                          end
+                          @sku_fallback_project = { account: account, id: fallback['id'] } if fallback
+                          fallback
                         end
                       end
             unless project && project['id']
@@ -838,21 +847,34 @@ module SuTakeoff
               )
             end
 
-            api_client.project_products(
+            products = api_client.project_products(
               access_token: token,
               project_id: project['id'],
               keyword: keyword.empty? ? nil : keyword,
               page_size: page_size
             )
+            # 筛选项只用于目录/标签下拉；查询失败不影响产品列表，前端会按产品数据兜底。
+            filters = begin
+              api_client.project_product_filter_options(access_token: token, project_id: project['id'])
+            rescue Api::ApiError => e
+              puts "[SuTakeoff] search_skus: filter options unavailable #{e.code}"
+              nil
+            end
+            [products, filters]
           end
-          items = normalize_project_products(result)
-          total = result.is_a?(Hash) ? (result['total'] || items.size) : items.size
-          payload = JSON.generate({ req_id: req_id, total: total, items: items })
+          products, filters = result
+          items = normalize_project_products(products)
+          total = products.is_a?(Hash) ? (products['total'] || items.size) : items.size
+          payload = JSON.generate({
+            req_id: req_id, total: total, items: items,
+            filters: filters && Api::ProjectProductNormalizer.normalize_filter_options(filters)
+          })
           run_on_ui_thread do
             @sku_search_pending = [@sku_search_pending.to_i - 1, 0].max
             @dialog.execute_script("window.receiveSkuResults(#{payload})") rescue nil
           end
         rescue => e
+          @sku_fallback_project = nil # 借用的项目可能已不可见，下次重新选取
           err = JSON.generate({ req_id: req_id, error: query_error_message(e) })
           run_on_ui_thread do
             @sku_search_pending = [@sku_search_pending.to_i - 1, 0].max

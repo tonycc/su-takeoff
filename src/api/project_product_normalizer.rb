@@ -32,6 +32,22 @@ module SuTakeoff
         end
       end
 
+      # 筛选项：{ category_groups: [{ name, children: [二级目录] }], tags: [...] }。
+      # 服务端把没有上级的目录归为以自身为名的分组；非法结构一律剔除，失败时返回空筛选项。
+      def normalize_filter_options(result)
+        data = result.is_a?(Hash) ? result : {}
+        groups = Array(data['category_groups']).each_with_object([]) do |group, list|
+          next unless group.is_a?(Hash)
+
+          name = optional_text(group['name'])
+          next unless name
+
+          children = Array(group['children']).map { |child| optional_text(child) }.compact.uniq
+          list << { 'name' => name, 'children' => children.empty? ? [name] : children }
+        end
+        { 'category_groups' => groups, 'tags' => tag_names(data['tags']).uniq }
+      end
+
       # 前端对标签调用 join/forEach，非数组或非字符串元素一律剔除。
       def tag_names(value)
         return [] unless value.is_a?(Array)

@@ -46,7 +46,7 @@ ruby tools/pack_rbz.rb    # 根据 VERSION 生成 su-takeoff-v<version>.rbz
 - **`data_models.rb`** — `ScanItem`（keyword_init）含 `kind` 区分 `:face`/`:instance`/`:solid`/`:linear_solid`/`:count_solid`，`qty_area/qty_length/qty_volume/qty_count` 量纲字段统一以米（m）为单位；新增 `strategy_name`（Symbol，缓存决议出的策略名，前端调试用）。类方法 `ScanItem.face/instance/solid/linear_solid/count_solid` 是推荐的工厂入口。`Opening`（门窗洞口）保留不变。
 - **`calculator.rb`** — `compute_geometry_only`：纯几何决议 + 薄板去重。先 `dedup_thin_slabs`（水平楼板），再 `cache_resolve` 全量决议，再 `dedup_vertical_slabs`（竖直薄板，仅作用于 method==:length 的面），最后输出 `{item:, method:, source:, unit:, strategy_name:}` 数组。`unit_for` 走 `Strategies::Registry.default_for(method).default_unit`；无显式决议的面用 `geometry_unmapped_fallback`（长宽比 > 15 视线材）。
 - **`component_mapping.rb`** — 组件定义名 → 材料映射。`counting_method`: `expand` 展开统计面材 / `aggregate` 整件统计个数。
-- **`component_sku_mapping.rb`** — 组件定义名 → 平台 SKU 关联（`platform_sku_id/code/name`）。**独立于算量**，仅用于模型视图「产品信息」列的选型展示，按 definition_name 持久化到 `data/component_sku_mapping.json` + 模型 AttributeDictionary。
+- **`component_sku_mapping.rb`** — 组件定义名 → 平台产品关联（`project_product_id` / `product_id` / `catalog_code` / `product_name` / `project_product_code`），在模型视图「产品信息」列选择，按 definition_name 持久化。不影响几何算量；推送时 `QuantityPayloadBuilder` 取 `product_id` 作为组件的 `project_product_id` 发送。
 
 ### Strategy 架构（`src/strategies/`）
 
@@ -94,11 +94,11 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 
 - **`api_error.rb`** — `ApiError < StandardError`，字段 `status/code/details/retryable/body`。所有 HTTP 错误统一转为此异常。
 - **`http_response.rb`** — `HttpResponse` 值对象（status/body/headers），`ApiClient` 内部使用。
-- **`api_client.rb`** — HTTP 客户端。8 个接口：`login`（请求体字段 `account`，服务端兼容旧 `username`）/ `refresh` / `logout` / `me`（`/identity/me`）/ `push_quantities` / `materials`（`GET /api/v1/su/materials` 供应链 SKU/产品查询，支持 `keyword`/`category_id`/`brand_id`/`status`/`page`/`page_size`）/ `projects`、`project_products`（管理端 `GET /api/v1/supply/projects[/{id}/products]`，供项目绑定与组件关联项目产品；非契约推荐的插件接口，需 `project:read`，产品列表不分页）。超时配置：连接 10s、登录 30s、推送 120s。`normalize_base_url` 在 `environment=production` 时强制 HTTPS。支持 `transport:` 注入（测试用 mock）。
-- **`project_product_normalizer.rb`** — 整理 `/supply/projects/{id}/products` 返回的项目产品（编号 / 名称 / 规格 / 单位 / 标签 / 图片），供组件关联项目产品的下拉展示。相对图片地址按 API Base URL 解析（HtmlDialog 从 `file://` 加载），仅放行 http/https 网络图片；`tag_names` 规范为字符串数组。
+- **`api_client.rb`** — HTTP 客户端。9 个接口：`login`（请求体字段 `account`，服务端兼容旧 `username`）/ `refresh` / `logout` / `me`（`/identity/me`）/ `push_quantities` / `materials`（`GET /api/v1/su/materials` 供应链 SKU/产品查询，支持 `keyword`/`category_id`/`brand_id`/`status`/`page`/`page_size`）/ `projects`、`project_products`（管理端 `GET /api/v1/supply/projects[/{id}/products]`，供项目绑定与组件关联项目产品；非契约推荐的插件接口，需 `project:read`；平台已统一产品库，任意项目的产品列表都返回全部启用产品，且不分页）/ `project_product_filter_options`（`/products/filter-options`，一级/二级目录 `category_groups` 与标签）。超时配置：连接 10s、登录 30s、推送 120s。`normalize_base_url` 在 `environment=production` 时强制 HTTPS。支持 `transport:` 注入（测试用 mock）。
+- **`project_product_normalizer.rb`** — 整理 `/supply/projects/{id}/products` 返回的产品（编号 / 名称 / 规格 / 单位 / 标签 / 图片），供产品选择框展示。相对图片地址按 API Base URL 解析（HtmlDialog 从 `file://` 加载），仅放行 http/https 网络图片；`tag_names` 规范为字符串数组。`normalize_filter_options` 整理目录分组与标签筛选项。
 - **`credential_store.rb`** — Token 安全存储抽象。`CredentialStore.default` 按平台分派：macOS → `MacOSKeychainStore`（系统 Keychain），其他 → `UnavailableStore`（降级为进程内会话）。`MemoryCredentialStore` 供测试。**当前仅实现 macOS Keychain，Windows Credential Manager 未实现**。
 - **`auth_session.rb`** — 会话状态机。状态：`signed_out → authenticating → signed_in / tenant_selection_required / error`。`login` 支持多租户（`TENANT_SELECTION_REQUIRED` 时返回租户列表）；`restore` 从安全存储恢复会话；`refresh!` 刷新 access_token；`with_access_token_retry` 401 单次重试（防循环）；`can_push?` 校验 `quantity:ingest` 权限。access_token 存内存，refresh_token 存 CredentialStore。
-- **`project_binding.rb`** — 项目绑定，持久化到模型 `AttributeDictionary`（`su_takeoff_cloud` / `binding`）。字段：`project_code` / `project_name` / `model_key`（自动生成 UUID）/ `last_payload_hash` / `last_idempotency_key` / `last_sheet_id` / `last_model_version_id` / `last_synced_at`。`mark_synced!` 在推送成功后更新。
+- **`project_binding.rb`** — 项目绑定，持久化到模型 `AttributeDictionary`（`su_takeoff_cloud` / `binding`）。字段：`project_id` / `project_code` / `project_name` / `model_key`（自动生成 UUID，解绑也保留）/ `last_payload_hash` / `last_idempotency_key` / `last_sheet_id` / `last_model_version_id` / `last_synced_at`。`update_project!` 换到不同项目时清空同步记录（同项目或旧绑定按编号补 ID 时保留）；`clear_project!` 解绑；推送在后台线程，完成时用 `mark_synced_if_unchanged!` 重新读取绑定，项目已变更或已解绑则不写入。Dialog 的 `save_project_binding` / `clear_project_binding` 在推送中拒绝。
 - **`quantity_payload_builder.rb`** — 消费 Scanner 结果 + 组件映射 + Policy + Binding，输出 `BuildResult(payload, payload_hash, issues)`。稳定编码：`c-<SHA256[0,16]>` / `f-<SHA256[0,16]>` / `p-<SHA256[0,16]>`（前缀区分 component/face/part）。规范化：按 code 排序、4 位小数、洞口扣减。`payload_hash = SHA256(JSON)`，用于幂等。组件级发送 `quantity_tag` / `project_product_id`（值为统一产品库的 `product_id`，服务端只校验产品存在且启用，与绑定项目无关；旧记录缺 `product_id` 时兜底用项目产品记录 ID），顶层发送 `model_version_no` / `update_content`（参与 hash）；不发送 `material_tag`（服务端已改为可选）与 `designer_account`（服务端按登录会话自动记录）。
 - **`error_translator.rb`** — 错误文案翻译。`login_message` 用于登录/会话场景；`query_message` 用于项目/项目产品/物料查询场景（`PERMISSION_DENIED` / `PROJECT_SCOPE_DENIED` / `CATALOG_SCOPE_DENIED` / `MODULE_DISABLED` 等不得复用"不能使用插件"的登录文案）。推送错误码文案在前端 `cloud_sync.js#cloudSyncMessage`。
 - **`sync_outbox.rb`** — 失败推送的发件箱。按 `idempotency_key` 哈希命名 JSON 文件，`upsert` / `delete` / `all` / `find`。限制：最多 50 条 / 10MB。同一 key 只保留一条（保留原始 `created_at`）。
@@ -116,17 +116,17 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 
 ### 前端（HtmlDialog 内运行，全局命名空间）
 
-- `ui/js/model_view.js` — 按组件树形视图。每节点展开后显示材质汇总行 → 按规格（宽×高 mm）分组 → 面明细。启发式行橙色边框 +「待确认」徽标。支持搜索、空容器/隐藏项开关、合并相同组件、CSV 导出。
+- `ui/js/model_view.js` — 按组件树形视图。每节点展开后显示材质汇总行 → 按规格（宽×高 mm）分组 → 面明细。启发式行橙色边框 +「待确认」徽标。支持搜索、空容器/隐藏项开关、合并相同组件、CSV 导出。「产品信息」列为产品选择框：全部行共用一份产品库缓存（`window._skuCatalog`，渲染时后台预加载，5 分钟后后台刷新），本地多关键字相关度搜索 + 高亮，一级/二级目录与标签筛选，每页 20 条分页，无关键字时优先展示「按组件名称推荐」与「最近使用」（localStorage）。
 - `ui/js/settings.js` — 设置页：组件分类单位配置、算量标签定义（支持多选复合如 `count+length`）、启发式开关与阈值。
-- `ui/js/comp_mapping.js` — 组件映射管理。
-- `ui/js/cloud_sync.js` — 云端同步页：独立登录页（账号/密码/租户下拉/环境信息）、云端同步主页（推送按钮/账号摘要/项目绑定面板/结果展示）。通过 `callSketchUp` 调用 Ruby 回调（`cloudLogin` / `cloudLogout` / `saveProjectBinding` / `cloudPush` / `get_cloud_state`）。
+- `ui/js/system_management.js` — 系统管理页：登录信息与退出登录。
+- `ui/js/cloud_sync.js` — 云端同步：独立登录页（账号/密码/租户下拉/环境信息）、项目绑定页（「我的项目」表格，行内绑定 / 换绑 / 解绑，页内确认弹窗，本地筛选）、推送确认弹窗与结果展示。Ruby 回调：`get_cloud_state` / `cloud_login` / `cloud_logout` / `search_projects` / `save_project_binding` / `clear_project_binding` / `cloud_push`；产品选择框走 `search_skus`。
 
 ### 数据文件（`data/` 目录）
 
 - `config.json` — 标签定义、图层规则、启发式阈值
 - `default_component_mapping.json` — 组件定义 → 材料
 - `strategies.json` — 用户自定义 Strategy 变体（base_strategy + match_rules）。当前为空 `{}`（原名称匹配变体已随策略自动匹配机制移除）
-- `api_config.json` — 云端同步环境配置（`environment` + `base_url`）。当前默认 `development` / `http://127.0.0.1:8000`（本地联调）。正式发布前必须改为生产 HTTPS 域名。`environment=production` 时 ApiClient 强制 HTTPS，前端不可覆盖 Base URL。
+- `api_config.json` — 云端同步环境配置：`environment` / `base_url`（当前 `production` / `https://gzzyai.com`）/ `development_base_url`（开发 loader 加载时使用，当前 `http://127.0.0.1:8001`）。`environment=production` 时 ApiClient 强制 HTTPS，前端不可覆盖 Base URL。
 
 配置优先级：模型 AttributeDictionary（随 SKP 文件走）> `data/` JSON 文件 > 默认值。
 
