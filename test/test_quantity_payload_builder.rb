@@ -644,5 +644,4 @@ class TestQuantityPayloadBuilder < Minitest::Test
       component_path_persistent_ids: [1001]
     )
   end
-
 end

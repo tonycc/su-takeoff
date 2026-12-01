@@ -121,11 +121,19 @@ def sample_items
   [face_item(1), linear_item(2), linear_item(3)]
 end
 
+PLUGIN_VERSION = File.read(File.join(ROOT, 'VERSION'), encoding: 'UTF-8').strip
+
+# 与插件 Dialog#push_record_metadata 同形的同步记录元数据，用于验证服务端接受这些字段。
+def sample_record_metadata
+  { su_plugin_version: "su-takeoff/#{PLUGIN_VERSION}", design_name: '联调测试模型', file_size_kb: 1 }
+end
+
 def build_payload(items)
   Api::QuantityPayloadBuilder.new(
     items: items, openings: [],
     policy: TakeoffPolicy.new,
-    binding: fake_binding
+    binding: fake_binding,
+    record_metadata: sample_record_metadata
   ).build
 end
 
@@ -144,6 +152,9 @@ if build.issues.any?
 else
   record('常规 payload 无 issue', true)
 end
+record_metadata_ok = sample_record_metadata.all? { |key, value| build.payload[key] == value }
+record('payload 附带同步记录元数据（不参与幂等）', record_metadata_ok,
+       "su_plugin_version=#{build.payload[:su_plugin_version]}")
 puts "    components=#{build.payload[:components].size} " \
      "bytes=#{payload_json_bytes(build.payload)} " \
      "idempotency=#{build.payload[:idempotency_key]}"

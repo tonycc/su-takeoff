@@ -185,7 +185,7 @@ Scanner → WorkbenchPresenter → JSON → frontend _workbench → renderPositi
 - **新增长度算法**：写一个 `LengthCalculators::Base` 子类实现 `compute`，在专用 Strategy 中持有实例 + 暴露 `compute_length(entity, ctx)`；Scanner `compute_length_via_strategy` 会自动接管。
 - **Scanner `collect_container`（~110 行）是容器决议的核心**。修改时注意 4 条分支（复合标签 / try_emit_solid / 纯边线 / 下钻）的互斥与顺序。
 - **新增 API 接口**：在 `ApiClient` 中添加方法（参照现有接口的模式），`AuthSession` 或 `QuantitySyncService` 中编排调用。所有 HTTP 错误统一转 `ApiError`。测试通过 `transport:` mock 注入，不发真实请求。
-- **Payload 字段变更**：修改 `QuantityPayloadBuilder` 时注意稳定编码（code 排序 + 4 位小数 + SHA256 幂等 hash）。任何字段变更都会改变 `payload_hash`，触发重新推送。设计文档 §7 和契约文档 `su-plugin-integration.md` 是字段定义的权威来源。
+- **Payload 字段变更**：修改 `QuantityPayloadBuilder` 时注意稳定编码（code 排序 + 4 位小数 + SHA256 幂等 hash）。字段分两类：**业务字段**（project / model_key / components / `model_version_no` / `update_content`）参与 `payload_hash`，变更即生成新幂等键、触发重新推送；**同步记录元数据**（`record_metadata:`，如 `su_plugin_version` / `design_name` / `file_size_kb`）不参与 hash，内容不变时服务端去重会保留首次推送的元数据。新增字段前先确定属于哪一类。设计文档 §7 和契约文档 `su-plugin-integration.md` 是字段定义的权威来源。
 - **CredentialStore 平台扩展**：已实现 macOS Keychain（`security` CLI）与 Windows 凭据管理器（Fiddle / advapi32）。新增平台需继承 `CredentialStore` 基类实现 `read/write/delete/available?`，并在 `CredentialStore.default` 中注册平台判断；系统调用失败必须吞掉并降级，不得阻塞登录。
 
 ## 沟通语言
