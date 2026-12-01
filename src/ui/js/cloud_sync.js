@@ -7,6 +7,9 @@ window._cloudProjectLoadedFor = '';
 window._cloudProjectLoading = false;
 window._cloudProjectError = '';
 window._cloudProjectRequestId = 0;
+window._cloudSelectedProjectId = '';
+window._cloudSelectionModelKey = null;
+window._cloudProjectFilter = '';
 
 function cloudMessage(message) {
   message = String(message || '').trim();
@@ -143,12 +146,16 @@ window.renderCloudState = function renderCloudState(state) {
     window._cloudProjectLoadedFor = '';
     window._cloudProjectLoading = false;
     window._cloudProjectError = '';
+    window._cloudSelectedProjectId = '';
+    window._cloudProjectFilter = '';
   } else if (window._cloudProjectAccount !== projectAccount) {
     window._cloudProjects = [];
     window._cloudProjectAccount = projectAccount;
     window._cloudProjectLoadedFor = '';
     window._cloudProjectLoading = false;
     window._cloudProjectError = '';
+    window._cloudSelectedProjectId = '';
+    window._cloudProjectFilter = '';
   }
   // 同步「退出登录中」标志（需在 setPluginUnlocked 之前，其内部会刷新按钮可用态）
   window._cloudLoggingOut = !!state.logging_out;
@@ -201,70 +208,125 @@ function projectLabel(project) {
   return code || name || String(project.id || '-');
 }
 
+function projectUpdatedDate(project) {
+  var text = String(project.updated_at || '').trim();
+  var match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : '';
+}
+
+function projectSearchText(project) {
+  return [project.code, project.name, project.client_name, project.address, project.designer_name]
+    .map(function(value) { return String(value || ''); }).join(' ').toLowerCase();
+}
+
+function projectMatchesFilter(project, filter) {
+  var keyword = String(filter || '').trim().toLowerCase();
+  return !keyword || projectSearchText(project).indexOf(keyword) >= 0;
+}
+
+// 当前模型绑定的项目：优先按项目 ID，旧模型只有编号时按编号匹配。
+function findBoundProject(projects, binding) {
+  var boundId = String(binding.project_id || '').trim();
+  var boundCode = String(binding.project_code || '').trim();
+  return projects.find(function(project) {
+    return boundId ? String(project.id || '').trim() === boundId
+      : (boundCode && String(project.code || '').trim() === boundCode);
+  }) || null;
+}
+
+function canBindSelectedProject(binding, boundProject) {
+  var selectedId = String(window._cloudSelectedProjectId || '').trim();
+  if (!selectedId) return false;
+  var boundId = String(binding.project_id || '').trim();
+  // 已绑定且已存项目 ID 时无需重复绑定；旧绑定缺 ID 时允许重新点选同一项目补齐。
+  if (boundProject && String(boundProject.id || '').trim() === selectedId && boundId) return false;
+  return true;
+}
+
 function renderProjectPanel(binding, state, result, busy) {
-  var projects = (window._cloudProjects || []).slice();
-  var selectedId = String(binding.project_id || '').trim();
-  var selectedProject = null;
-  if (selectedId) {
-    selectedProject = projects.find(function(project) {
-      return String(project.id || '').trim() === selectedId;
-    }) || null;
-  }
-  if (!selectedProject && binding.project_code) {
-    selectedProject = projects.find(function(project) {
-      return String(project.code || '').trim() === String(binding.project_code).trim();
-    }) || null;
-    if (selectedProject) selectedId = String(selectedProject.id || '').trim();
+  var modelKey = String(binding.model_key || '');
+  if (window._cloudSelectionModelKey !== modelKey) {
+    // 切换模型时清空上一个模型的点选，避免误绑。
+    window._cloudSelectionModelKey = modelKey;
+    window._cloudSelectedProjectId = '';
+    window._cloudProjectFilter = '';
   }
 
-  // 兼容旧模型：旧绑定只有编号/名称，列表加载前仍显示原绑定，但保存时要求重新选择接口项目。
-  var legacyProject = null;
-  if (binding.project_code || binding.project_name) {
-    legacyProject = {
-      id: String(binding.project_id || '').trim(),
-      code: binding.project_code || '',
-      name: binding.project_name || ''
-    };
-    var exists = projects.some(function(project) {
-      return (legacyProject.id && String(project.id || '').trim() === legacyProject.id) ||
-        (!legacyProject.id && String(project.code || '').trim() === String(legacyProject.code).trim());
-    });
-    if (!exists) projects.unshift(legacyProject);
-  }
+  var projects = (window._cloudProjects || []).slice().sort(function(a, b) {
+    return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+  });
+  var boundProject = findBoundProject(projects, binding);
+  var boundId = boundProject ? String(boundProject.id || '').trim() : '';
+  var selectedId = String(window._cloudSelectedProjectId || '').trim();
+  var hasBinding = !!(binding.project_code || binding.project_name);
+  var loaded = !!window._cloudProjectLoadedFor && !window._cloudProjectLoading;
+  var signedIn = !!state.auth && state.auth.status === 'signed_in';
 
-  // 新模型没有旧绑定时，默认选中第一条接口项目，编号和名称随下拉选项立即带出。
-  if (!selectedProject && !selectedId && !binding.project_code && !binding.project_name) {
-    selectedProject = projects.find(function(project) {
-      return String(project.id || '').trim();
-    }) || null;
-    if (selectedProject) selectedId = String(selectedProject.id || '').trim();
-  }
-
-  var selectedCode = selectedProject ? selectedProject.code : (binding.project_code || '');
-  var selectedName = selectedProject ? selectedProject.name : (binding.project_name || '');
   var html = '<section class="panel" style="padding:14px">';
-  html += '<h3 style="margin:0 0 10px;font-size:15px">项目绑定</h3>';
-  html += '<div style="display:grid;grid-template-columns:140px 1fr;gap:8px;align-items:center;max-width:620px">';
-  html += '<label>选择平台项目</label><select id="cloud-project-select" onchange="selectCloudProject(this.value)" ' + (busy ? 'disabled' : '') + '>';
-  if (projects.length === 0) {
-    html += '<option value="">暂无可绑定项目</option>';
-  } else {
-    projects.forEach(function(project) {
-      var projectId = String(project.id || '').trim();
-      var selected = projectId && projectId === selectedId ? ' selected' : '';
-      html += '<option value="' + escAttr(projectId) + '"' + selected + '>' + esc(projectLabel(project)) + '</option>';
-    });
-  }
-  html += '</select>';
-  html += '<label>平台项目编号</label><input id="cloud-project-code" type="text" value="' + escAttr(selectedCode) + '" readonly>';
-  html += '<label>项目名称</label><input id="cloud-project-name" type="text" value="' + escAttr(selectedName) + '" readonly>';
-  html += '<label>模型标识</label><code class="cloud-model-key" title="' + escAttr(binding.model_key || '-') + '">' + esc(binding.model_key || '-') + '</code>';
-  var canSave = !busy && !window._cloudProjectLoading && !!state.auth && state.auth.status === 'signed_in' && !!selectedId;
-  html += '<span></span><button onclick="saveProjectBinding()" ' + (canSave ? '' : 'disabled') + '>保存项目绑定</button>';
+  html += '<div class="cloud-project-head">';
+  html += '<h3 style="margin:0;font-size:15px">项目绑定</h3>';
+  html += '<button onclick="loadCloudProjects()" ' + (busy || window._cloudProjectLoading || !signedIn ? 'disabled' : '') + '>刷新项目</button>';
   html += '</div>';
 
+  html += '<p class="cloud-binding-current">当前绑定：';
+  if (hasBinding) {
+    html += '<strong>' + esc(projectLabel({ code: binding.project_code, name: binding.project_name })) + '</strong>';
+  } else {
+    html += '<span class="cloud-binding-none">未绑定，请在下方点选一个平台项目</span>';
+  }
+  html += '</p>';
+  if (hasBinding && loaded && !boundProject) {
+    html += '<p class="cloud-hint cloud-warn">当前绑定的项目不在本账号可见的项目列表中，可能已解除关联，请重新选择。</p>';
+  } else if (boundProject && !String(binding.project_id || '').trim()) {
+    html += '<p class="cloud-hint cloud-warn">旧版绑定缺少项目 ID，请点选该项目后重新绑定。</p>';
+  }
+
+  if (projects.length > 10) {
+    html += '<input id="cloud-project-filter" class="cloud-project-filter" type="search" placeholder="筛选项目编号、名称、客户、地址、设计师" ' +
+      'value="' + esc(window._cloudProjectFilter || '') + '" oninput="filterCloudProjects(this.value)">';
+  }
+
+  if (projects.length > 0) {
+    var filter = window._cloudProjectFilter || '';
+    var visibleCount = 0;
+    html += '<div class="cloud-project-list" role="listbox" aria-label="平台项目">';
+    projects.forEach(function(project) {
+      var projectId = String(project.id || '').trim();
+      if (!projectId) return;
+      var visible = projectMatchesFilter(project, filter);
+      if (visible) visibleCount += 1;
+      var classes = 'cloud-project-row';
+      if (projectId === selectedId) classes += ' selected';
+      if (projectId === boundId) classes += ' bound';
+      html += '<div class="' + classes + '" role="option" tabindex="0" aria-selected="' + (projectId === selectedId) + '"' +
+        ' data-project-id="' + esc(projectId) + '" data-search="' + esc(projectSearchText(project)) + '"' +
+        (visible ? '' : ' style="display:none"') +
+        (busy ? '' : ' onclick="selectCloudProject(this.dataset.projectId)" onkeydown="cloudProjectRowKey(event, this)"') + '>';
+      html += '<div class="cloud-project-main"><span class="cloud-project-code">' + esc(project.code || '(无编号)') + '</span>' +
+        '<span class="cloud-project-name">' + esc(project.name || '') + '</span>' +
+        (projectId === boundId ? '<span class="cloud-project-badge">已绑定</span>' : '') + '</div>';
+      var details = [];
+      if (project.client_name) details.push('客户：' + project.client_name);
+      if (project.designer_name) details.push('设计师：' + project.designer_name);
+      if (project.address) details.push('地址：' + project.address);
+      var updated = projectUpdatedDate(project);
+      if (updated) details.push('更新：' + updated);
+      if (details.length) html += '<div class="cloud-project-sub">' + esc(details.join(' · ')) + '</div>';
+      html += '</div>';
+    });
+    html += '<div class="cloud-project-empty" id="cloud-project-no-match"' + (visibleCount ? ' style="display:none"' : '') + '>没有匹配的项目</div>';
+    html += '</div>';
+  }
+
   if (window._cloudProjectLoading) html += '<p class="cloud-hint">正在加载平台项目…</p>';
-  if (window._cloudProjectError) html += '<p class="cloud-hint" style="color:#f38ba8">' + esc(window._cloudProjectError) + '</p>';
+  if (window._cloudProjectError) html += '<p class="cloud-hint cloud-error">' + esc(window._cloudProjectError) + '</p>';
+
+  var canSave = !busy && !window._cloudProjectLoading && signedIn && canBindSelectedProject(binding, boundProject);
+  html += '<div class="cloud-project-actions">';
+  html += '<button id="cloud-project-bind" onclick="saveProjectBinding()" ' + (canSave ? '' : 'disabled') + '>绑定到此项目</button>';
+  html += '<span class="cloud-hint" style="margin:0">模型标识：<code class="cloud-model-key" style="display:inline" title="' +
+    escAttr(binding.model_key || '-') + '">' + esc(binding.model_key || '-') + '</code></span>';
+  html += '</div>';
 
   if (!state.has_scan) html += '<p class="cloud-hint">推送前需要先扫描模型。</p>';
 
@@ -273,7 +335,6 @@ function renderProjectPanel(binding, state, result, busy) {
   html += '</section>';
   return html;
 }
-
 function renderSyncResult(result) {
   var html = '<div style="margin-top:14px">';
   if (result.model_version_no || result.update_content) {
@@ -344,45 +405,75 @@ window.receiveProjectResults = function receiveProjectResults(payload) {
     window._cloudProjectError = cloudMessage(payload.error);
   } else {
     window._cloudProjects = Array.isArray(payload.items) ? payload.items : [];
-    window._cloudProjectError = window._cloudProjects.length ? '' : '未找到可绑定的项目';
+    window._cloudProjectError = window._cloudProjects.length ? ''
+      : '当前账号还没有关联的项目，请联系项目运营将项目关联到你的设计供应商';
   }
   if (window._cloudState) renderCloudState(window._cloudState);
 };
 
 window.selectCloudProject = function selectCloudProject(projectId) {
   projectId = String(projectId || '').trim();
-  var project = (window._cloudProjects || []).find(function(item) {
-    return String(item.id || '').trim() === projectId;
+  window._cloudSelectedProjectId = projectId;
+  window._cloudProjectError = '';
+  // 只更新选中态，不整页重绘，保留列表滚动位置与筛选框焦点。
+  document.querySelectorAll('#cloud-content .cloud-project-row').forEach(function(row) {
+    var selected = row.dataset.projectId === projectId;
+    row.classList.toggle('selected', selected);
+    row.setAttribute('aria-selected', String(selected));
   });
-  if (!project && window._cloudState && window._cloudState.binding &&
-      String(window._cloudState.binding.project_id || '').trim() === projectId) {
-    project = {
-      id: projectId,
-      code: window._cloudState.binding.project_code,
-      name: window._cloudState.binding.project_name
-    };
+  var binding = (window._cloudState && window._cloudState.binding) || {};
+  var bound = findBoundProject(window._cloudProjects || [], binding);
+  var state = window._cloudState || {};
+  var button = document.getElementById('cloud-project-bind');
+  if (button) {
+    button.disabled = !!state.busy || !!window._cloudProjectLoading ||
+      !(state.auth && state.auth.status === 'signed_in') || !canBindSelectedProject(binding, bound);
   }
-  var code = document.getElementById('cloud-project-code');
-  var name = document.getElementById('cloud-project-name');
-  if (code) code.value = project ? (project.code || '') : '';
-  if (name) name.value = project ? (project.name || '') : '';
-  var save = document.querySelector('#cloud-content button[onclick="saveProjectBinding()"]');
-  if (save) save.disabled = !projectId;
-  window._cloudProjectError = projectId ? '' : '请选择一个平台项目';
+};
+
+window.cloudProjectRowKey = function cloudProjectRowKey(event, row) {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    selectCloudProject(row.dataset.projectId);
+  }
+};
+
+window.filterCloudProjects = function filterCloudProjects(value) {
+  window._cloudProjectFilter = String(value || '');
+  var keyword = window._cloudProjectFilter.trim().toLowerCase();
+  var visible = 0;
+  document.querySelectorAll('#cloud-content .cloud-project-row').forEach(function(row) {
+    var match = !keyword || String(row.dataset.search || '').indexOf(keyword) >= 0;
+    row.style.display = match ? '' : 'none';
+    if (match) visible += 1;
+  });
+  var empty = document.getElementById('cloud-project-no-match');
+  if (empty) empty.style.display = visible ? 'none' : '';
 };
 
 window.saveProjectBinding = function saveProjectBinding() {
-  var select = document.getElementById('cloud-project-select');
-  var projectId = (select || {}).value || '';
-  if (!projectId) {
-    window._cloudProjectError = '请选择一个平台项目';
+  var projectId = String(window._cloudSelectedProjectId || '').trim();
+  var project = (window._cloudProjects || []).find(function(item) {
+    return String(item.id || '').trim() === projectId;
+  });
+  if (!project) {
+    window._cloudProjectError = '请先在列表中点选一个平台项目';
     if (window._cloudState) renderCloudState(window._cloudState);
     return;
   }
+  var binding = (window._cloudState && window._cloudState.binding) || {};
+  var bound = findBoundProject(window._cloudProjects || [], binding);
+  var changing = (binding.project_code || binding.project_name) &&
+    !(bound && String(bound.id || '').trim() === projectId);
+  if (changing && binding.last_sheet_id) {
+    var ok = window.confirm('该模型已推送到「' + projectLabel({ code: binding.project_code, name: binding.project_name }) +
+      '」。\n换绑后，之后的推送将进入「' + projectLabel(project) + '」的算量单，已推送的数据不会迁移。\n确定换绑吗？');
+    if (!ok) return;
+  }
   callSketchUp('save_project_binding', JSON.stringify({
     project_id: projectId,
-    project_code: (document.getElementById('cloud-project-code') || {}).value || '',
-    project_name: (document.getElementById('cloud-project-name') || {}).value || ''
+    project_code: project.code || '',
+    project_name: project.name || ''
   }));
 };
 

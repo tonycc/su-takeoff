@@ -883,7 +883,12 @@ module SuTakeoff
           'id' => project_id,
           'code' => project_code,
           'name' => project_name,
-          'status' => item['status']
+          'status' => item['status'],
+          # 绑定列表用于区分同一设计供应商名下名称相近的项目。
+          'client_name' => item['client_name'],
+          'address' => item['address'],
+          'designer_name' => item['designer_name'],
+          'updated_at' => item['updated_at']
         }
       end
     end
