@@ -186,6 +186,10 @@ td { padding: 6px; border: 1px solid #45475a; }
   display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;
 }
 .cloud-push-modal-actions button { min-width: 84px; }
+.cloud-confirm-modal { width: 440px; }
+.cloud-confirm-message { margin: 12px 0 6px; color: #cdd6f4; line-height: 1.6; }
+.cloud-confirm-items { margin: 0 0 12px; padding-left: 18px; color: #a6adc8; line-height: 1.7; }
+.cloud-push-modal-actions button.cloud-confirm-danger { color: #f38ba8; border-color: #6b3a4a; }
 .login-shell {
   min-height: calc(100vh - 32px);
   display: flex;

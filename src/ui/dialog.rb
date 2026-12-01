@@ -810,33 +810,30 @@ module SuTakeoff
       req_id = data['req_id']
       page_size = [[data['page_size'].to_i, 1].max, 100].min
       binding = Api::ProjectBinding.load(Sketchup.active_model)
-      unless binding.valid_project?
-        error = Api::ApiError.new('请先在项目绑定页保存平台项目绑定', code: 'PROJECT_BINDING_REQUIRED')
-        payload = JSON.generate({ req_id: req_id, error: query_error_message(error) })
-        @dialog.execute_script("window.receiveSkuResults(#{payload})")
-        return
-      end
+      bound = binding.valid_project?
       project_code = binding.project_code
-      project_id = binding.project_id.to_s.strip
+      project_id = bound ? binding.project_id.to_s.strip : ''
       @sku_search_pending = @sku_search_pending.to_i + 1
       ensure_cloud_ui_pump
       Thread.new do
         begin
           result = auth_session.with_access_token_retry do |token|
-            project = if project_id.empty?
-                        project_result = api_client.projects(
-                          access_token: token,
-                          keyword: project_code
-                        )
-                        find_bound_project(project_result, project_code)
-                      else
+            project = if !project_id.empty?
                         { 'id' => project_id }
+                      elsif bound
+                        find_bound_project(api_client.projects(access_token: token, keyword: project_code), project_code)
+                      else
+                        # 平台已统一产品库：任意可见项目的产品列表都返回全部产品，
+                        # 未绑定项目时借用第一个可见项目查询；推送只使用 product_id，与该项目无关。
+                        normalize_projects(api_client.projects(access_token: token)).find do |item|
+                          !item['id'].to_s.strip.empty?
+                        end
                       end
             unless project && project['id']
               raise Api::ApiError.new(
-                '未找到对应的平台项目，请检查项目编号',
+                bound ? '未找到对应的平台项目，请检查项目编号' : '当前账号没有可见的平台项目，暂时无法查询产品库',
                 status: 404,
-                code: 'PROJECT_NOT_FOUND',
+                code: bound ? 'PROJECT_NOT_FOUND' : 'NO_VISIBLE_PROJECT',
                 retryable: false
               )
             end
@@ -910,6 +907,7 @@ module SuTakeoff
 
     def save_project_binding(json)
       return unless require_login!
+      return send_cloud_error_message('推送进行中，请稍后再绑定项目') if @cloud_busy
 
       data = JSON.parse(json)
       project_id = data['project_id'].to_s.strip
@@ -1037,12 +1035,15 @@ module SuTakeoff
       @cloud_busy = false
       if result.success?
         response = result.response || {}
-        binding.mark_synced!(
+        recorded = binding.mark_synced_if_unchanged!(
           payload_hash: build.payload_hash,
           idempotency_key: build.payload[:idempotency_key],
           sheet_id: response['sheet_id'],
           model_version_id: response['model_version_id']
         )
+        unless recorded
+          puts '[SuTakeoff] cloud_push: binding changed during push, sync result not recorded'
+        end
       end
       send_cloud_state(sync_result: serialize_sync_result(result))
     rescue => e

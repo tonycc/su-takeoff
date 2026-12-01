@@ -137,4 +137,33 @@ class TestProjectBinding < Minitest::Test
     assert_equal 'project-1', loaded.project_id
     assert_equal 'sheet-1', loaded.last_sheet_id
   end
+
+  def test_mark_synced_if_unchanged_records_when_project_still_bound
+    model = FakeModel.new
+    pushing = synced_binding(model)
+
+    assert pushing.mark_synced_if_unchanged!(payload_hash: 'h2', idempotency_key: 'k2', sheet_id: 'sheet-2', model_version_id: 'v2')
+    assert_equal 'sheet-2', SuTakeoff::Api::ProjectBinding.load(model).last_sheet_id
+  end
+
+  def test_mark_synced_if_unchanged_does_not_overwrite_rebinding_during_push
+    model = FakeModel.new
+    pushing = synced_binding(model)
+    SuTakeoff::Api::ProjectBinding.load(model)
+                                  .update_project!(project_id: 'project-2', project_code: 'XM-002', project_name: '新项目')
+
+    refute pushing.mark_synced_if_unchanged!(payload_hash: 'h2', idempotency_key: 'k2', sheet_id: 'sheet-2', model_version_id: 'v2')
+    loaded = SuTakeoff::Api::ProjectBinding.load(model)
+    assert_equal 'project-2', loaded.project_id
+    assert_nil loaded.last_sheet_id
+  end
+
+  def test_mark_synced_if_unchanged_does_not_restore_unbound_project
+    model = FakeModel.new
+    pushing = synced_binding(model)
+    SuTakeoff::Api::ProjectBinding.load(model).clear_project!
+
+    refute pushing.mark_synced_if_unchanged!(payload_hash: 'h2', idempotency_key: 'k2', sheet_id: 'sheet-2', model_version_id: 'v2')
+    refute SuTakeoff::Api::ProjectBinding.load(model).valid_project?
+  end
 end

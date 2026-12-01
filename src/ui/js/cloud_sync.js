@@ -179,7 +179,18 @@ window.renderCloudState = function renderCloudState(state) {
 
   html += renderProjectPanel(binding, state, result, busy);
 
+  // 整页重绘会重建筛选框；用户正在输入时恢复焦点与光标，避免状态更新打断输入。
+  var activeFilter = document.activeElement && document.activeElement.id === 'cloud-project-filter'
+    ? document.activeElement : null;
+  var filterSelection = activeFilter ? [activeFilter.selectionStart, activeFilter.selectionEnd] : null;
   container.innerHTML = html;
+  if (activeFilter) {
+    var filterInput = document.getElementById('cloud-project-filter');
+    if (filterInput) {
+      filterInput.focus();
+      try { filterInput.setSelectionRange(filterSelection[0], filterSelection[1]); } catch (e) {}
+    }
+  }
 
   // 按组件页面也有推送入口，需要在推送状态变化时同步按钮状态。
   if (window._currentPage === 'position' && window._workbench &&
@@ -413,6 +424,49 @@ function currentBindingLabel(binding) {
   return projectLabel({ code: binding.project_code, name: binding.project_name });
 }
 
+// 页内确认弹窗：SketchUp HtmlDialog 不保证支持 window.confirm，绑定变更统一用它确认。
+function closeCloudConfirm() {
+  var modal = document.getElementById('cloud-confirm-modal');
+  if (modal && modal.parentNode) modal.parentNode.removeChild(modal);
+}
+
+function showCloudConfirm(options, onConfirm) {
+  closeCloudConfirm();
+  var modal = document.createElement('div');
+  modal.id = 'cloud-confirm-modal';
+  modal.className = 'cloud-push-modal-backdrop';
+  var items = (options.items || []).map(function(item) { return '<li>' + esc(item) + '</li>'; }).join('');
+  modal.innerHTML =
+    '<section class="cloud-push-modal cloud-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-confirm-title">' +
+      '<div class="cloud-push-modal-header">' +
+        '<h3 id="cloud-confirm-title">' + esc(options.title || '请确认') + '</h3>' +
+        '<button class="cloud-push-modal-close" type="button" data-action="cancel" aria-label="关闭">×</button>' +
+      '</div>' +
+      (options.message ? '<p class="cloud-confirm-message">' + esc(options.message) + '</p>' : '') +
+      (items ? '<ul class="cloud-confirm-items">' + items + '</ul>' : '') +
+      '<div class="cloud-push-modal-actions">' +
+        '<button type="button" data-action="cancel">取消</button>' +
+        '<button type="button" data-action="confirm" class="' + (options.danger ? 'cloud-confirm-danger' : 'primary-btn') + '">' +
+          esc(options.confirmText || '确定') + '</button>' +
+      '</div>' +
+    '</section>';
+  modal.addEventListener('click', function(event) {
+    var action = event.target.getAttribute && event.target.getAttribute('data-action');
+    if (event.target === modal || action === 'cancel') {
+      closeCloudConfirm();
+    } else if (action === 'confirm') {
+      closeCloudConfirm();
+      onConfirm();
+    }
+  });
+  modal.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') closeCloudConfirm();
+  });
+  document.body.appendChild(modal);
+  var confirmButton = modal.querySelector('[data-action="confirm"]');
+  if (confirmButton) confirmButton.focus();
+}
+
 window.bindCloudProject = function bindCloudProject(projectId) {
   projectId = String(projectId || '').trim();
   var project = (window._cloudProjects || []).find(function(item) {
@@ -423,30 +477,41 @@ window.bindCloudProject = function bindCloudProject(projectId) {
   var bound = findBoundProject(window._cloudProjects || [], binding);
   var switching = (binding.project_code || binding.project_name) &&
     !(bound && String(bound.id || '').trim() === projectId);
-  if (switching) {
-    var message = '当前模型已绑定「' + currentBindingLabel(binding) + '」。\n' +
-      '换绑到「' + projectLabel(project) + '」后：\n' +
-      '· 之后的推送将进入新项目的算量单';
-    if (binding.last_sheet_id) message += '，已推送到原项目的数据不会迁移';
-    message += '\n\n确定换绑吗？';
-    if (!window.confirm(message)) return;
+  var save = function() {
+    callSketchUp('save_project_binding', JSON.stringify({
+      project_id: projectId,
+      project_code: project.code || '',
+      project_name: project.name || ''
+    }));
+  };
+  if (!switching) {
+    save();
+    return;
   }
-  callSketchUp('save_project_binding', JSON.stringify({
-    project_id: projectId,
-    project_code: project.code || '',
-    project_name: project.name || ''
-  }));
+  var items = ['之后的推送将进入「' + projectLabel(project) + '」的算量单'];
+  if (binding.last_sheet_id) items.push('已推送到原项目的数据不会迁移');
+  showCloudConfirm({
+    title: '换绑项目',
+    message: '当前模型已绑定「' + currentBindingLabel(binding) + '」，确定换绑吗？',
+    items: items,
+    confirmText: '确定换绑'
+  }, save);
 };
 
 window.unbindCloudProject = function unbindCloudProject() {
   var binding = (window._cloudState && window._cloudState.binding) || {};
   if (!(binding.project_code || binding.project_name)) return;
-  var message = '确定将当前模型与「' + currentBindingLabel(binding) + '」解绑吗？\n' +
-    '· 解绑后需要重新绑定项目才能推送\n' +
-    '· 本地的最近同步记录会被清除';
-  if (binding.last_sheet_id) message += '，平台上已推送的数据不受影响';
-  if (!window.confirm(message)) return;
-  callSketchUp('clear_project_binding', '');
+  var items = ['解绑后需要重新绑定项目才能推送', '本地的最近同步记录会被清除'];
+  if (binding.last_sheet_id) items.push('平台上已推送的数据不受影响');
+  showCloudConfirm({
+    title: '解绑项目',
+    message: '确定将当前模型与「' + currentBindingLabel(binding) + '」解绑吗？',
+    items: items,
+    confirmText: '确定解绑',
+    danger: true
+  }, function() {
+    callSketchUp('clear_project_binding', '');
+  });
 };
 
 function removeCloudPushModal() {

@@ -85,6 +85,22 @@ module SuTakeoff
         save!
       end
 
+      # 推送在后台线程执行，期间用户可能换绑或解绑。推送完成时先从模型重新读取绑定，
+      # 只有仍是推送时的项目才写入同步结果；否则放弃写入，避免用推送开始时的旧对象
+      # 覆盖用户的新绑定。返回是否写入。
+      def mark_synced_if_unchanged!(payload_hash:, idempotency_key:, sheet_id:, model_version_id:)
+        pushed_id = @project_id.to_s.strip
+        pushed_code = @project_code.to_s.strip
+        load!
+        same = @project_code.to_s.strip == pushed_code &&
+               (pushed_id.empty? || @project_id.to_s.strip == pushed_id)
+        return false unless same
+
+        mark_synced!(payload_hash: payload_hash, idempotency_key: idempotency_key,
+                     sheet_id: sheet_id, model_version_id: model_version_id)
+        true
+      end
+
       def ensure_model_key!
         @model_key = @uuid_generator.call if @model_key.nil? || @model_key.to_s.empty?
         @model_key
