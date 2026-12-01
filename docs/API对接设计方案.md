@@ -788,7 +788,7 @@ sequenceDiagram
 - [x] 使用生产测试账号验证登录、`/identity/me` 和 `quantity:ingest` 权限。
 - [x] 验证幂等和模型版本创建。→ 相同 payload 二次推送 `sheet_id`/`model_version_id` 完全一致（去重生效）；新 idempotency_key 创建新模型版本。
 - [ ] 验证大模型超时、413 和网关限制。→ 20000 组件 / ~3.5MB 未触发 413；确切上限与超时未专项验证。
-- [ ] Windows/macOS 安全存储和重启恢复测试。
+- [ ] Windows/macOS 安全存储和重启恢复测试。→ Windows 凭据管理器存储已实现（`WindowsCredentialStore`，单测覆盖逻辑与 x64 结构体布局），待 Windows 实机验证；macOS 重启恢复待专项测试。
 - [x] 浏览器预览验证独立登录页、登录门禁、错误提示和登录后解锁。
 - [x] 检查 RBZ 包含新增文件。
 - [x] 更新用户手册和发布说明。
