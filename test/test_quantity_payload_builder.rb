@@ -19,7 +19,7 @@ class TestQuantityPayloadBuilder < Minitest::Test
   end
 
   def build(items, openings = [], component_sku: nil, hierarchy: nil, model_version_no: nil,
-            update_content: nil, visible_component_paths: nil)
+            update_content: nil, visible_component_paths: nil, record_metadata: nil)
     SuTakeoff::Api::QuantityPayloadBuilder.new(
       items: items,
       openings: openings,
@@ -29,7 +29,8 @@ class TestQuantityPayloadBuilder < Minitest::Test
       hierarchy: hierarchy,
       model_version_no: model_version_no,
       update_content: update_content,
-      visible_component_paths: visible_component_paths
+      visible_component_paths: visible_component_paths,
+      record_metadata: record_metadata
     ).build
   end
 
@@ -594,6 +595,38 @@ class TestQuantityPayloadBuilder < Minitest::Test
     assert_equal [2.0, 2.0], quantities.sort
   end
 
+  def test_record_metadata_is_sent_but_does_not_change_idempotency
+    plain = build([item_for_metadata_test], [])
+    with_meta = build([item_for_metadata_test], [], record_metadata: {
+      su_plugin_version: 'su-takeoff/1.2.0', design_name: '样板房客厅方案', file_size_kb: 2048
+    })
+    other_size = build([item_for_metadata_test], [], record_metadata: {
+      su_plugin_version: 'su-takeoff/1.2.1', design_name: '样板房客厅方案', file_size_kb: 4096
+    })
+
+    assert_equal 'su-takeoff/1.2.0', with_meta.payload[:su_plugin_version]
+    assert_equal '样板房客厅方案', with_meta.payload[:design_name]
+    assert_equal 2048, with_meta.payload[:file_size_kb]
+    refute plain.payload.key?(:su_plugin_version)
+    assert_equal plain.payload_hash, with_meta.payload_hash
+    assert_equal plain.payload[:idempotency_key], with_meta.payload[:idempotency_key]
+    assert_equal with_meta.payload[:idempotency_key], other_size.payload[:idempotency_key]
+  end
+
+  def test_record_metadata_respects_server_limits_and_drops_invalid_values
+    result = build([item_for_metadata_test], [], record_metadata: {
+      'su_plugin_version' => 'v' * 80, design_name: '  ', design_id: 'd' * 200,
+      file_size_kb: -1, checksum: nil, extras: 'not-a-hash'
+    })
+
+    assert_equal 64, result.payload[:su_plugin_version].length
+    assert_equal 128, result.payload[:design_id].length
+    refute result.payload.key?(:design_name)
+    refute result.payload.key?(:file_size_kb)
+    refute result.payload.key?(:checksum)
+    refute result.payload.key?(:extras)
+  end
+
   private
 
   def item_for_metadata_test
@@ -611,4 +644,5 @@ class TestQuantityPayloadBuilder < Minitest::Test
       component_path_persistent_ids: [1001]
     )
   end
+
 end

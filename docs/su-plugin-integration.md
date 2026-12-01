@@ -1,4 +1,4 @@
-> 本文件同步自 wangjia-sh 仓库 `docs/development/api-integration/su-plugin-integration.md`（c3fcf6fc 2026-11-30），生产域名已替换为 `https://gzzyai.com`。文末「附录 A」为本插件的实现说明，非服务端契约。
+> 本文件同步自 wangjia-sh 仓库 `docs/development/api-integration/su-plugin-integration.md`（51fa619d 2026-12-01），生产域名已替换为 `https://gzzyai.com`。文末「附录 A」为本插件的实现说明，非服务端契约。
 
 # SU 算量插件api-integration文档
 
@@ -57,7 +57,8 @@ client_id = su-plugin
 - 推送的 `project.code` 在当前账号的可见项目范围内：
   - 总公司运营 / 租户管理员可推送本租户全部项目；
   - 分公司项目运营仅可推送本组织及下级组织项目；
-  - 设计供应商（`design-supplier`）仅可推送已关联到本设计供应商的项目；
+  - 设计供应商账号仅可推送已关联到本设计供应商的项目。是否属于设计供应商以账号是否绑定到设计供应商为准，不依赖角色编码：只配自定义角色（如「设计师」）的绑定账号同样受限；绑定的账号或设计供应商停用后不可推送任何项目；
+  - 未绑定设计供应商的 `design-supplier` 角色账号不可推送任何项目；
   - 越权推送会返回 `403 PROJECT_SCOPE_DENIED`。
 
 如果用户能登录但推送返回 `403 PERMISSION_DENIED`，通常说明该用户所在租户角色没有绑定 `quantity:ingest`。
@@ -730,9 +731,10 @@ su-<project_code>-<model_guid>-<source_version>
 - `idempotency_key = su-v2-<model_key>-<payload_hash[0,16]>`；`source_version = sha256:<payload_hash[0,16]>`（23 字符，服务端列上限 64）。
 - `payload_hash` 基于规范化业务内容（project / model_key / components / `model_version_no` / `update_content`）计算；版本号或更新内容变化即生成新 key。
 - 不发送 `designer_account`：服务端按登录会话自动记录同步设计师账号。
+- 同步记录元数据：发送 `su_plugin_version`（`su-takeoff/<VERSION>`）、`design_name`（模型标题，未保存的新模型不发送）、`file_size_kb`（磁盘上已保存 SKP 的大小，向上取整）；不发送 `design_id`、`checksum`、`extras`。这些字段只用于平台展示，**不参与 `payload_hash` 和幂等键**。
 - 组件数据复用「按组件」页面最终行，只发送确认推送时页面可见的树节点（四个数量列都为 `-` 的节点也发送，`parts` 为空数组），不发送 `faces[]` 明细。
 - 页面面积、长度、体积、件数分别转换为 `parts[]` 的 `面积/m2`、`长度/m`、`体积/m3`、`件数/个`；不发送 `material_tag`（服务端已改为可选）。
-- 组件行有算量标签时，通过 `quantity_tag` 原样传递（复合标签作为整体）；组件关联了产品时发送 `project_product_id`，值为统一产品库的产品 ID（`product_id`）：平台已统一产品库，服务端只校验产品存在且启用，换绑项目不影响已选产品。
+- 组件行有算量标签时，通过 `quantity_tag` 原样传递（复合标签作为整体）；组件关联了产品时发送 `project_product_id`，值为统一产品库的产品 ID（`product_id`）：平台已统一产品库，服务端只校验产品存在、启用且未过有效期，换绑项目不影响已选产品；过期产品不会出现在产品库列表中，推送时返回 `422 INVALID_PROJECT_PRODUCT`，插件提示重新选择。
 
 ### A.3 项目与产品库查询
 
