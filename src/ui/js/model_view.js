@@ -1624,15 +1624,20 @@ var SKU_CATALOG_TTL = 5 * 60 * 1000;
 var SKU_PAGE_SIZE = 20;
 var SKU_RECENT_KEY = 'suTakeoff.recentProducts';
 var SKU_RECENT_LIMIT = 8;
+var SKU_RETRY_BACKOFF = 30 * 1000;
 
 window._skuCatalog = {
-  items: null, error: null, loadedAt: 0, requestedAt: 0, reqId: 0,
+  items: null, error: null, loadedAt: 0, requestedAt: 0, failedAt: 0, reqId: 0,
   account: '', groups: [], tags: []
 };
 
+// 产品库按「账号 + 租户」区分：同一账号切换租户后必须丢弃旧缓存。
 function skuCatalogAccount() {
-  var state = window._cloudState || {};
-  return String((state.auth && state.auth.account) || '');
+  var auth = (window._cloudState && window._cloudState.auth) || {};
+  var subject = auth.subject || {};
+  var identity = auth.identity || {};
+  var tenantId = subject.tenant_id || identity.tenant_id || (identity.subject && identity.subject.tenant_id) || '';
+  return String(auth.account || '') + '|' + String(tenantId);
 }
 
 function skuDisplayCode(item) {
@@ -1692,13 +1697,15 @@ window.ensureSkuCatalog = function ensureSkuCatalog(force) {
   var account = skuCatalogAccount();
   if (catalog.account !== account) {
     // 换账号/租户后产品库不同，丢弃旧缓存。
-    catalog.items = null; catalog.error = null; catalog.loadedAt = 0; catalog.requestedAt = 0;
+    catalog.items = null; catalog.error = null; catalog.loadedAt = 0; catalog.requestedAt = 0; catalog.failedAt = 0;
     catalog.groups = []; catalog.tags = []; catalog.account = account;
   }
   var now = Date.now();
   var fresh = catalog.items && now - catalog.loadedAt < SKU_CATALOG_TTL;
   if (!force && fresh) return;
   if (!force && now - catalog.requestedAt < 10 * 1000) return; // 请求在途
+  // 失败后 30 秒内不自动重试，避免视图每次重绘都发起注定失败的请求；手动「刷新」不受限。
+  if (!force && catalog.failedAt && now - catalog.failedAt < SKU_RETRY_BACKOFF) return;
   catalog.requestedAt = now;
   catalog.reqId += 1;
   window._skuReqId = catalog.reqId;
@@ -1711,9 +1718,10 @@ window.receiveSkuResults = function(data) {
   catalog.requestedAt = 0;
   if (data.error) {
     catalog.error = data.error; // 保留旧列表，仍可继续选择
-    if (!catalog.items) catalog.items = null;
+    catalog.failedAt = Date.now();
   } else {
     catalog.error = null;
+    catalog.failedAt = 0;
     setSkuCatalogItems(Array.isArray(data.items) ? data.items : [], data.filters);
     catalog.loadedAt = Date.now();
   }
