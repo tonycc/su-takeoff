@@ -21,6 +21,15 @@ module SuTakeoff
         last_synced_at
       ].freeze
 
+      # 最近同步结果属于某个具体平台项目，换绑/解绑后必须清空，避免把旧项目的算量单显示成当前项目的。
+      SYNC_ATTRIBUTES = %w[
+        last_payload_hash
+        last_idempotency_key
+        last_sheet_id
+        last_model_version_id
+        last_synced_at
+      ].freeze
+
       attr_reader(*ATTRIBUTES.map(&:to_sym))
 
       def self.load(model, dict_name: DICT_NAME)
@@ -48,10 +57,22 @@ module SuTakeoff
       end
 
       def update_project!(project_id: nil, project_code:, project_name:)
-        @project_id = project_id.to_s.strip
-        @project_id = nil if @project_id.empty?
-        @project_code = project_code.to_s.strip
+        new_id = project_id.to_s.strip
+        new_id = nil if new_id.empty?
+        new_code = project_code.to_s.strip
+        clear_sync! if project_changed?(new_id, new_code)
+        @project_id = new_id
+        @project_code = new_code
         @project_name = project_name.to_s.strip
+        save!
+      end
+
+      # 解绑：清空项目与同步记录，保留 model_key（模型身份不随项目变化）。
+      def clear_project!
+        @project_id = nil
+        @project_code = nil
+        @project_name = nil
+        clear_sync!
         save!
       end
 
@@ -87,6 +108,20 @@ module SuTakeoff
       end
 
       private
+
+      def project_changed?(new_id, new_code)
+        old_id = @project_id.to_s.strip
+        old_code = @project_code.to_s.strip
+        return false if old_id.empty? && old_code.empty?
+        # 旧版绑定只存编号：编号相同视为同一项目（补齐 ID），保留同步记录。
+        return old_id != new_id.to_s if !old_id.empty? && new_id
+
+        old_code != new_code
+      end
+
+      def clear_sync!
+        SYNC_ATTRIBUTES.each { |key| instance_variable_set("@#{key}", nil) }
+      end
 
       def reset!
         ATTRIBUTES.each do |key|

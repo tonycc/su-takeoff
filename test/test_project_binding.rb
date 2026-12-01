@@ -86,4 +86,55 @@ class TestProjectBinding < Minitest::Test
     assert_equal 'fresh-model-uuid', binding.model_key
     refute binding.valid_project?
   end
+
+  def synced_binding(model)
+    binding = SuTakeoff::Api::ProjectBinding.new(model: model, uuid_generator: -> { 'model-uuid' })
+    binding.load!
+    binding.update_project!(project_id: 'project-1', project_code: 'XM-001', project_name: '样板房')
+    binding.mark_synced!(payload_hash: 'hash', idempotency_key: 'key', sheet_id: 'sheet-1', model_version_id: 'v1')
+    binding
+  end
+
+  def test_clear_project_removes_project_and_sync_but_keeps_model_key
+    model = FakeModel.new
+    synced_binding(model).clear_project!
+
+    loaded = SuTakeoff::Api::ProjectBinding.load(model)
+    assert_nil loaded.project_id
+    assert_nil loaded.project_code
+    assert_nil loaded.last_sheet_id
+    assert_nil loaded.last_synced_at
+    assert_equal 'model-uuid', loaded.model_key
+    refute loaded.valid_project?
+  end
+
+  def test_rebinding_to_another_project_clears_previous_sync_result
+    model = FakeModel.new
+    binding = synced_binding(model)
+    binding.update_project!(project_id: 'project-2', project_code: 'XM-002', project_name: '另一个项目')
+
+    loaded = SuTakeoff::Api::ProjectBinding.load(model)
+    assert_equal 'project-2', loaded.project_id
+    assert_nil loaded.last_sheet_id
+    assert_equal 'model-uuid', loaded.model_key
+  end
+
+  def test_rebinding_same_project_keeps_sync_result
+    model = FakeModel.new
+    binding = synced_binding(model)
+    binding.update_project!(project_id: 'project-1', project_code: 'XM-001', project_name: '样板房（改名）')
+
+    assert_equal 'sheet-1', SuTakeoff::Api::ProjectBinding.load(model).last_sheet_id
+  end
+
+  def test_legacy_binding_without_id_keeps_sync_when_id_is_filled_for_same_code
+    model = FakeModel.new
+    binding = synced_binding(model)
+    binding.instance_variable_set(:@project_id, nil)
+    binding.update_project!(project_id: 'project-1', project_code: 'XM-001', project_name: '样板房')
+
+    loaded = SuTakeoff::Api::ProjectBinding.load(model)
+    assert_equal 'project-1', loaded.project_id
+    assert_equal 'sheet-1', loaded.last_sheet_id
+  end
 end

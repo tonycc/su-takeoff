@@ -77,6 +77,7 @@ module SuTakeoff
       @dialog.add_action_callback('cloud_logout') { |_ctx| cloud_logout }
       @dialog.add_action_callback('search_projects') { |_ctx, json| require_login! && search_projects(json) }
       @dialog.add_action_callback('save_project_binding') { |_ctx, json| save_project_binding(json) }
+      @dialog.add_action_callback('clear_project_binding') { |_ctx| clear_project_binding }
       @dialog.add_action_callback('cloud_push') { |_ctx, json| cloud_push(json) }
 
       @faces_cache = {}
@@ -924,6 +925,16 @@ module SuTakeoff
         project_name: project_name
       )
       send_cloud_state(status_message: '项目绑定已保存')
+    rescue => e
+      send_cloud_error(e)
+    end
+
+    def clear_project_binding
+      return unless require_login!
+      return send_cloud_error_message('推送进行中，请稍后再解绑') if @cloud_busy
+
+      Api::ProjectBinding.load(Sketchup.active_model).clear_project!
+      send_cloud_state(status_message: '已解绑项目')
     rescue => e
       send_cloud_error(e)
     end
