@@ -734,13 +734,20 @@ su-<project_code>-<model_guid>-<source_version>
 - 页面面积、长度、体积、件数分别转换为 `parts[]` 的 `面积/m2`、`长度/m`、`体积/m3`、`件数/个`；不发送 `material_tag`（服务端已改为可选）。
 - 组件行有算量标签时，通过 `quantity_tag` 原样传递（复合标签作为整体）；组件关联了产品时发送 `project_product_id`，值为统一产品库的产品 ID（`product_id`）：平台已统一产品库，服务端只校验产品存在且启用，换绑项目不影响已选产品。
 
-### A.3 项目与项目产品查询
+### A.3 项目与产品库查询
 
 插件的项目绑定与产品选型使用以下管理端接口（正文 §1.4 未列为插件接口，服务端调整时需同步关注）：
 
 | 方法 | 接口 | 用途 | 权限 |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/supply/projects?keyword=` | 项目绑定页搜索项目 | `project:read` + `project` 模块；按公司 / 设计供应商范围过滤 |
-| `GET` | `/api/v1/supply/projects/{project_id}/products?keyword=` | 组件关联项目产品 | 同上；返回全量列表，不分页（插件传的 `page`/`page_size` 被忽略） |
+| `GET` | `/api/v1/supply/projects` | 「我的项目」列表（绑定 / 换绑 / 解绑） | `project:read` + `project` 模块；按公司 / 设计供应商范围过滤 |
+| `GET` | `/api/v1/supply/projects/{project_id}/products` | 产品选择框的产品库 | 同上；平台已统一产品库，任意项目都返回全部启用产品，不分页（插件传的 `page`/`page_size` 被忽略） |
+| `GET` | `/api/v1/supply/projects/{project_id}/products/filter-options` | 一级/二级目录（`category_groups`）与标签筛选项 | 同上 |
 
-查询场景的错误通过 `ErrorTranslator.query_message` 翻译（`PERMISSION_DENIED` / `PROJECT_SCOPE_DENIED` / `CATALOG_SCOPE_DENIED` / `MODULE_DISABLED` 等），不复用登录文案。
+实现要点：
+
+- 产品库在前端一次性缓存（按「账号 + 租户」区分），筛选、搜索、分页均在本地完成；超过 5 分钟后台刷新，失败后 30 秒内不自动重试。
+- 筛选项按租户缓存 30 分钟，过期时与产品列表并行请求；获取失败不影响产品列表，前端按产品类目兜底为单级分组。
+- 模型未绑定项目时，借用账号第一个可见项目查询产品库（推送只使用 `product_id`，与该项目无关）。
+- 产品数据只有类目名，没有类目 ID：不同一级目录下的同名二级目录无法区分，需服务端返回 `category_id` 或上级目录名后改为按 ID 匹配。
+- 查询场景的错误通过 `ErrorTranslator.query_message` 翻译（`PERMISSION_DENIED` / `PROJECT_SCOPE_DENIED` / `CATALOG_SCOPE_DENIED` / `MODULE_DISABLED` 等），不复用登录文案。

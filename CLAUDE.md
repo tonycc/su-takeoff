@@ -38,15 +38,14 @@ ruby tools/pack_rbz.rb    # 根据 VERSION 生成 su-takeoff-v<version>.rbz
 
 ## 架构
 
-插件通过 `su_takeoff.rb` 加载 —— 一条扁平的 require 链按顺序引入 `src/` 下所有模块：数据层 → Strategy → LengthCalculator → Mapping → API → Policy → Calculator → Presenter → Scanner → UI。所有代码位于 `module SuTakeoff` 内，API 模块位于 `SuTakeoff::Api`。
+插件通过 `su_takeoff.rb` 加载 —— 一条扁平的 require 链按顺序引入 `src/` 下所有模块：数据层 → Strategy → LengthCalculator → ComponentSkuMapping → API → Policy → Calculator → Presenter → Scanner → UI。所有代码位于 `module SuTakeoff` 内，API 模块位于 `SuTakeoff::Api`。
 
 ### 数据层（可单元测试，无 SU 依赖）
 
 - **`takeoff_policy.rb`** — 算量策略决议器（核心）。3 档优先级：`AttrDict 标签 → 图层规则 → 几何启发式`。任意一档命中即返回。`resolve(item)` 返回 `ResolveResult(strategy, source)`；`strategy` 是 `Strategies::Base` 子类对象，`method` 由 `strategy.method` 派生（向后兼容）。`resolve_container` 供 Scanner 容器级判定。**构造时注入所有依赖**（layer_rules, tag_defs, thresholds, strategies），不读 PluginState/config.json。`strategies:` 不传时默认走 `Strategies::Registry.global`；测试可注入独立 Registry。单位 → 计量方式由 `classify_unit` 类方法通过字符串启发直接判断（含 `³`/`3`/`L`/`立方`→体积，中文量词→件数，`m`/`mm`/`cm`→长度，其余→面积），无需配置分类列表。
 - **`data_models.rb`** — `ScanItem`（keyword_init）含 `kind` 区分 `:face`/`:instance`/`:solid`/`:linear_solid`/`:count_solid`，`qty_area/qty_length/qty_volume/qty_count` 量纲字段统一以米（m）为单位；新增 `strategy_name`（Symbol，缓存决议出的策略名，前端调试用）。类方法 `ScanItem.face/instance/solid/linear_solid/count_solid` 是推荐的工厂入口。`Opening`（门窗洞口）保留不变。
 - **`calculator.rb`** — `compute_geometry_only`：纯几何决议 + 薄板去重。先 `dedup_thin_slabs`（水平楼板），再 `cache_resolve` 全量决议，再 `dedup_vertical_slabs`（竖直薄板，仅作用于 method==:length 的面），最后输出 `{item:, method:, source:, unit:, strategy_name:}` 数组。`unit_for` 走 `Strategies::Registry.default_for(method).default_unit`；无显式决议的面用 `geometry_unmapped_fallback`（长宽比 > 15 视线材）。
-- **`component_mapping.rb`** — 组件定义名 → 材料映射。`counting_method`: `expand` 展开统计面材 / `aggregate` 整件统计个数。
-- **`component_sku_mapping.rb`** — 组件定义名 → 平台产品关联（`project_product_id` / `product_id` / `catalog_code` / `product_name` / `project_product_code`），在模型视图「产品信息」列选择，按 definition_name 持久化。不影响几何算量；推送时 `QuantityPayloadBuilder` 取 `product_id` 作为组件的 `project_product_id` 发送。
+- **`component_sku_mapping.rb`** — 组件定义名 → 平台产品关联（`project_product_id` / `product_id` / `catalog_code` / `product_name` / `project_product_code`），在模型视图「产品信息」列选择，按 definition_name 持久化。不影响几何算量；推送时 `QuantityPayloadBuilder` 取 `product_id` 作为组件的 `project_product_id` 发送。组件用用户定义名，群组用内部定义名（如 `Group#3`，模型内唯一、跨模型不稳定）。三字段全空的 `set_component_sku` 调用 = 清除关联。前端合并行对组内每个成员的定义名逐一持久化（`set_component_skus`）。
 
 ### Strategy 架构（`src/strategies/`）
 
@@ -57,7 +56,7 @@ ruby tools/pack_rbz.rb    # 根据 VERSION 生成 su-takeoff-v<version>.rbz
 - **7 个内置策略**：
   - `FaceArea`（:area，默认）— `aggregate` 含洞口扣减
   - `FaceLinear`（:length）— 启发式线材，`qty_length || height` 兜底
-  - `InstanceCount`（:count）— 组件 aggregate 整件
+  - `InstanceCount`（:count）— 整件计数（纯边线容器非长度时按件）
   - `SolidVolume`（:volume，默认）
   - `SolidLinear`（:length，默认）
   - `SolidCount`（:count，默认）
@@ -79,8 +78,8 @@ ruby tools/pack_rbz.rb    # 根据 VERSION 生成 su-takeoff-v<version>.rbz
 ### SU 运行时层（依赖 SketchUp API）
 
 - **`scanner.rb`** — 递归遍历模型实体收集 `ScanItem` 与 `Opening`。`collect_faces` 入口按实体类型分派 `collect_face`（~95 行）与 `collect_container`（~110 行）。
-  - **`collect_container` 决议顺序**：(1) 复合标签 method 含 `+` → 拆开产出多条容器级 ScanItem；(2) 组件映射 `aggregate` → 整件 `:instance`；(3) `try_emit_solid`（4 档决议命中 `:length`/`:volume`/`:count`）→ 不下钻；(4) 纯边线分支（无面/无子容器但有边）→ `decide_pure_edges_method` 4 档判 method，length 走 PathSum 出 `:linear_solid`，其他出 `:instance` 按件；(5) 正常下钻子面。
-  - **`try_emit_solid` 3 档**：AttrDict method → 图层规则 → 组件映射 unit 推导。（原第 4 档"策略自动匹配 `find_container_strategy`"仍在代码中，但策略已无匹配规则，处于休眠。）
+  - **`collect_container` 决议顺序**：(1) 复合标签 method 含 `+` → 拆开产出多条容器级 ScanItem；(2) `try_emit_solid`（命中 `:length`/`:volume`/`:count`）→ 不下钻；(3) 纯边线分支（无面/无子容器但有边）→ `decide_pure_edges_method` 3 档判 method，length 走 PathSum 出 `:linear_solid`，其他出 `:instance` 按件；(4) 正常下钻子面。
+  - **`try_emit_solid`**：AttrDict method → 图层规则（`@policy.resolve_container`）→ 策略自动匹配 `find_container_strategy`（仍在代码中，但内置策略已无匹配规则，处于休眠）。
   - **`emit_solid_by_method`** 按 method 产出 `:linear_solid`/`:solid`/`:count_solid`。`:length` 优先调 `compute_length_via_strategy`（让暴露 `compute_length` 的专用策略接管），fallback 到 `compute_linear_length`（Chained）。
   - **`build_length_ctx`** 统一组装 entities/edges/edge_scale，`calibrate_inch_edges` 处理 e.length 单位混淆。
   - `Scanner::DEBUG = true` 开启详细调试日志。
@@ -99,17 +98,17 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 - **`credential_store.rb`** — Token 安全存储抽象。`CredentialStore.default` 按平台分派：macOS → `MacOSKeychainStore`（系统 Keychain），其他 → `UnavailableStore`（降级为进程内会话）。`MemoryCredentialStore` 供测试。**当前仅实现 macOS Keychain，Windows Credential Manager 未实现**。
 - **`auth_session.rb`** — 会话状态机。状态：`signed_out → authenticating → signed_in / tenant_selection_required / error`。`login` 支持多租户（`TENANT_SELECTION_REQUIRED` 时返回租户列表）；`restore` 从安全存储恢复会话；`refresh!` 刷新 access_token；`with_access_token_retry` 401 单次重试（防循环）；`can_push?` 校验 `quantity:ingest` 权限。access_token 存内存，refresh_token 存 CredentialStore。
 - **`project_binding.rb`** — 项目绑定，持久化到模型 `AttributeDictionary`（`su_takeoff_cloud` / `binding`）。字段：`project_id` / `project_code` / `project_name` / `model_key`（自动生成 UUID，解绑也保留）/ `last_payload_hash` / `last_idempotency_key` / `last_sheet_id` / `last_model_version_id` / `last_synced_at`。`update_project!` 换到不同项目时清空同步记录（同项目或旧绑定按编号补 ID 时保留）；`clear_project!` 解绑；推送在后台线程，完成时用 `mark_synced_if_unchanged!` 重新读取绑定，项目已变更或已解绑则不写入。Dialog 的 `save_project_binding` / `clear_project_binding` 在推送中拒绝。
-- **`quantity_payload_builder.rb`** — 消费 Scanner 结果 + 组件映射 + Policy + Binding，输出 `BuildResult(payload, payload_hash, issues)`。稳定编码：`c-<SHA256[0,16]>` / `f-<SHA256[0,16]>` / `p-<SHA256[0,16]>`（前缀区分 component/face/part）。规范化：按 code 排序、4 位小数、洞口扣减。`payload_hash = SHA256(JSON)`，用于幂等。组件级发送 `quantity_tag` / `project_product_id`（值为统一产品库的 `product_id`，服务端只校验产品存在且启用，与绑定项目无关；旧记录缺 `product_id` 时兜底用项目产品记录 ID），顶层发送 `model_version_no` / `update_content`（参与 hash）；不发送 `material_tag`（服务端已改为可选）与 `designer_account`（服务端按登录会话自动记录）。
+- **`quantity_payload_builder.rb`** — 消费 Scanner 结果 + 组件层级（hierarchy）+ 组件产品关联 + Policy + Binding，输出 `BuildResult(payload, payload_hash, issues)`。稳定编码：`c-<SHA256[0,16]>` / `f-<SHA256[0,16]>` / `p-<SHA256[0,16]>`（前缀区分 component/face/part）。规范化：按 code 排序、4 位小数、洞口扣减。`payload_hash = SHA256(JSON)`，用于幂等。组件级发送 `quantity_tag` / `project_product_id`（值为统一产品库的 `product_id`，服务端只校验产品存在且启用，与绑定项目无关；旧记录缺 `product_id` 时兜底用项目产品记录 ID），顶层发送 `model_version_no` / `update_content`（参与 hash）；不发送 `material_tag`（服务端已改为可选）与 `designer_account`（服务端按登录会话自动记录）。
 - **`error_translator.rb`** — 错误文案翻译。`login_message` 用于登录/会话场景；`query_message` 用于项目/项目产品/物料查询场景（`PERMISSION_DENIED` / `PROJECT_SCOPE_DENIED` / `CATALOG_SCOPE_DENIED` / `MODULE_DISABLED` 等不得复用"不能使用插件"的登录文案）。推送错误码文案在前端 `cloud_sync.js#cloudSyncMessage`。
 - **`sync_outbox.rb`** — 失败推送的发件箱。按 `idempotency_key` 哈希命名 JSON 文件，`upsert` / `delete` / `all` / `find`。限制：最多 50 条 / 10MB。同一 key 只保留一条（保留原始 `created_at`）。
 - **`quantity_sync_service.rb`** — 推送编排。`busy` 锁防并发；`build_payload` → `do_push_built`（401 重试 via `with_access_token_retry`）→ 退避重试（1/2/4 秒 + 抖动，最多 3 次）→ 成功更新 binding / 失败写 outbox。返回 `SyncResult(success, payload, payload_hash, issues, response, error, attempts, outbox_record)`。
 
-**登录门禁**：进入插件先校验登录状态，未登录锁定扫描/组件映射/设置/定位/标签功能；登录后缺 `quantity:ingest` 权限时仅禁用云端推送。
+**登录门禁**：进入插件先校验登录状态，未登录锁定扫描/参数管理/定位/标签/项目绑定等功能；登录后缺 `quantity:ingest` 权限时仅禁用云端推送。
 
 **实施进度**（详见设计文档 §13）：
 - ✅ 阶段 1：HTTP 与认证（ApiClient / CredentialStore / AuthSession / 登录 UI）
 - ✅ 阶段 2：稳定编码和项目绑定（persistent_id / ProjectBinding / 绑定 UI）
-- ✅ 阶段 3：材料标签和 Payload Builder（platform_material_tag / QuantityPayloadBuilder）
+- ✅ 阶段 3：Payload Builder（QuantityPayloadBuilder；原材料标签方案已废弃，改为组件级产品关联 + 统一产品库 ID）
 - ✅ 阶段 4：推送和失败恢复（SyncService / Outbox / 推送 UI / 后台线程）
 - ⬜ 阶段 0：服务端契约确认（生产 URL / 错误结构 / component_type 枚举 / payload 限制等 10 项待确认）
 - ⬜ 阶段 5：联调与发布（测试租户验证 / 多租户 / 幂等 / 大模型 413 / Windows 安全存储）
@@ -124,7 +123,7 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 ### 数据文件（`data/` 目录）
 
 - `config.json` — 标签定义、图层规则、启发式阈值
-- `default_component_mapping.json` — 组件定义 → 材料
+- `component_sku_mapping.json` — 组件产品关联的本地副本（未纳入版本库；模型 AttributeDictionary 优先）
 - `strategies.json` — 用户自定义 Strategy 变体（base_strategy + match_rules）。当前为空 `{}`（原名称匹配变体已随策略自动匹配机制移除）
 - `api_config.json` — 云端同步环境配置：`environment` / `base_url`（当前 `production` / `https://gzzyai.com`）/ `development_base_url`（开发 loader 加载时使用，当前 `http://127.0.0.1:8001`）。`environment=production` 时 ApiClient 强制 HTTPS，前端不可覆盖 Base URL。
 
@@ -146,9 +145,9 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 
 每档命中时返回的 strategy：1/2 走 `Registry.default_for(method)`，3 走 `face_linear`（启发线材）或 `face_area`。
 
-**容器决议（Scanner `try_emit_solid` 3 档）**：AttrDict method → 图层规则 → 组件映射 unit 推导。命中 `:length`/`:volume`/`:count` 时整体量取不下钻；`:area` 或全未命中则下钻子面。
+**容器决议（Scanner `try_emit_solid`）**：AttrDict method → 图层规则（→ 休眠的策略自动匹配）。命中 `:length`/`:volume`/`:count` 时整体量取不下钻；`:area` 或全未命中则下钻子面。
 
-**纯边线组件决议（Scanner `decide_pure_edges_method` 4 档）**：AttrDict → 图层 → 组件映射 unit → 几何启发（≥2 个不同方向的边 = 折线路径 → :length）。length 时调 `PathSum` 算路径总长产 `:linear_solid`；其他按件兼容旧行为。
+**纯边线组件决议（Scanner `decide_pure_edges_method` 3 档）**：AttrDict → 图层 → 几何启发（≥2 个不同方向的边 = 折线路径 → :length）。length 时调 `PathSum` 算路径总长产 `:linear_solid`；其他按件兼容旧行为。
 
 **复合标签**：设置页标签定义选择多个 method（如 `count+length`），Scanner 在 ComponentInstance/Group 分支顶部拆开，调用 `emit_solid_by_method` 产出多条不同 kind 的 ScanItem。
 
@@ -158,7 +157,7 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 Scanner → WorkbenchPresenter → JSON → frontend _workbench → renderPositionView
                                           │
                                    send_workbench_state 在任何变更后重新触发
-                                   （扫描、组件映射增删改、设置保存、标签变更）
+                                   （扫描、产品关联变更、设置保存、标签变更）
 ```
 
 ## 关键约束
@@ -184,7 +183,7 @@ Scanner → WorkbenchPresenter → JSON → frontend _workbench → renderPositi
 - **新增计量方式（如 weight/kg）**：写一个 `Strategy` 子类（实现 `aggregate`，可选 `emit_from_container`/`compute_length`），在 `Builtin.register_all!` 中 `register(..., default_for: :weight)` 注册；`TakeoffPolicy::METHODS` 加新枚举值；`unit_for` / `pick_primary` 等自动通过 `Registry.default_for(method).default_unit` 获取单位。前端 JS 仍需手工加显示列。
 - **新增命名约定策略（如 龙骨/防水）**：写一个继承 `SolidLinear` 或对应基类的 Strategy，`Builtin.register_all!` 注册（不传 `default_for` 避免冲突）；或写进 `data/strategies.json` 复用现有 base。注意：策略自动匹配（原 3.5 档）已移除，名称/图层匹配需通过**算量标签**或**图层规则**触发；Scanner 容器级 `find_container_strategy` 仍会对带 match_rules 的策略调用 `matches?`（当前无此类策略，休眠）。
 - **新增长度算法**：写一个 `LengthCalculators::Base` 子类实现 `compute`，在专用 Strategy 中持有实例 + 暴露 `compute_length(entity, ctx)`；Scanner `compute_length_via_strategy` 会自动接管。
-- **Scanner `collect_container`（~110 行）是容器决议的核心**。修改时注意 5 条分支（复合标签 / aggregate / try_emit_solid / 纯边线 / 下钻）的互斥与顺序。
+- **Scanner `collect_container`（~110 行）是容器决议的核心**。修改时注意 4 条分支（复合标签 / try_emit_solid / 纯边线 / 下钻）的互斥与顺序。
 - **新增 API 接口**：在 `ApiClient` 中添加方法（参照现有接口的模式），`AuthSession` 或 `QuantitySyncService` 中编排调用。所有 HTTP 错误统一转 `ApiError`。测试通过 `transport:` mock 注入，不发真实请求。
 - **Payload 字段变更**：修改 `QuantityPayloadBuilder` 时注意稳定编码（code 排序 + 4 位小数 + SHA256 幂等 hash）。任何字段变更都会改变 `payload_hash`，触发重新推送。设计文档 §7 和契约文档 `su-plugin-integration.md` 是字段定义的权威来源。
 - **CredentialStore 平台扩展**：当前仅实现 macOS Keychain（`security` CLI）。新增平台需继承 `CredentialStore` 基类实现 `read/write/delete`，并在 `CredentialStore.default` 中注册平台判断。

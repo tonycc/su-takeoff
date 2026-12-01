@@ -8,6 +8,9 @@
 - 客户端标识：`su-plugin`
 - 服务端契约来源：`docs/su-plugin-integration.md`
 - 设计日期：2026-07-27
+- 最近修订：2026-12-01（v1.2.0，同步实现现状）
+
+> **v1.2.0 现状说明**：材料映射 / 组件映射及 `platform_material_tag` 方案已废弃并从插件中移除。推送不再按材料校验，改为组件级产品关联：组件在「产品信息」列关联平台统一产品库中的产品，推送时以产品库 ID（`product_id`）填入组件 `project_product_id`，服务端只校验产品存在且启用。下文涉及材料标签、材料映射的章节已按现状修订或标注为废弃。
 
 本文档用于指导插件身份认证、会话管理、算量数据组装及云端推送功能的开发。后续实现应以本文档为设计基线；如服务端契约发生变化，应先更新接口文档和本文档，再修改代码。
 
@@ -47,7 +50,7 @@
 采用“进入插件先校验登录状态，登录后才能使用插件功能”的策略：
 
 - 打开 HtmlDialog 后先进入独立登录页，尝试用安全存储中的 refresh token 恢复会话。
-- 未登录时，扫描、材料映射、组件映射、参数管理、本地统计、定位和标签写入均不可用。
+- 未登录时，扫描、参数管理、本地统计、定位、标签写入、产品关联和项目绑定均不可用。
 - 登录成功后解锁本地插件功能。
 - 推送到平台仍需额外校验 `quantity:ingest` 权限；缺少该权限时保留登录状态并允许本地功能，但禁用云端推送。
 
@@ -86,7 +89,7 @@ flowchart LR
 
   Scanner["Scanner 扫描结果"] --> Builder["QuantityPayloadBuilder"]
   Policy["Calculator / TakeoffPolicy"] --> Builder
-  Mapping["材料及组件映射"] --> Builder
+  Mapping["组件产品关联"] --> Builder
   Binding["ProjectBinding"] --> Builder
 
   Builder --> Sync["QuantitySyncService"]
@@ -424,11 +427,9 @@ component_path_persistent_ids
 }
 ```
 
-`component_type` 解析优先级建议为：
+`project_product_id` 取组件在「产品信息」列关联的产品库 ID（`product_id`）；旧记录缺 `product_id` 时兜底使用项目产品记录 ID；未关联产品时不发送。
 
-1. 显式组件映射中的平台组件类型。
-2. 算量标签对应的平台组件类型。
-3. `component_instance` 或 `group` 默认类型。
+`component_type` 当前取 `component_instance` 或 `group` 默认类型（组件映射已移除，不再有显式平台组件类型）。
 
 不得仅根据组件中文名称静默猜测业务类型。
 
@@ -483,7 +484,9 @@ component_path_persistent_ids
 - 页面长度显示为 mm，推送统一转换为 m；体积统一使用 m3。
 - 算量标签通过 `components[].quantity_tag` 上传，同时数量仍以页面最终显示值为准。
 
-### 7.7 材料标签扩展
+### 7.7 材料标签扩展（已废弃）
+
+> v1.2.0 起废弃：材料映射与组件映射已移除，插件不再发送 `material_tag`（服务端已改为可选）。平台侧产品信息改由组件级产品关联提供（见 7.4）。以下为原设计，仅供追溯。
 
 `MaterialMappingRecord` 和 `ComponentMappingRecord` 增加：
 
@@ -527,7 +530,7 @@ idempotency_key = "su-v2-<model_key>-<content_hash_prefix>"
 
 幂等键计算必须包含 `project.code`，避免用户把同一模型重新绑定到另一个项目时错误复用历史结果。
 
-同一模型内容和映射结果重复推送时使用相同幂等键；几何、项目绑定、材料映射或算量策略结果变化时生成新版本。
+同一模型内容重复推送时使用相同幂等键；几何、项目绑定、产品关联、算量策略结果、版本号或更新内容变化时生成新版本。
 
 用户确认窗口填写的 `model_version_no`、`update_content` 变化也生成新版本。`designer_account` 变化同样会生成新的内容 hash 和版本 key。`source_version` 继续使用 `sha256:<content_hash_prefix>`，用户版本号和设计师账号单独作为 Payload 字段同步；平台内部自动递增的 `version_no` 与 `model_version_no` 不混用。
 
@@ -599,7 +602,7 @@ sequenceDiagram
 
 打开 HtmlDialog 后先进入独立登录页并校验登录状态：
 
-- 未登录：停留在登录页，锁定扫描、映射、参数管理、定位和标签写入等功能。
+- 未登录：停留在登录页，锁定扫描、参数管理、定位、标签写入、产品关联和项目绑定等功能。
 - 登录中：显示加载状态，禁用重复提交。
 - 已登录：解锁侧边栏功能页，并在系统管理页显示软件版本、当前账号和租户名称。
 - 无推送权限：显示权限状态，推送按钮禁用。
@@ -616,25 +619,23 @@ sequenceDiagram
 
 ### 10.2 项目绑定
 
-首次推送前显示项目绑定选择器：
+项目绑定页为「我的项目」表格：
 
-- 打开页面后自动调用项目列表接口，加载当前账号可访问的项目。
-- 从返回列表选择平台项目，保存项目 ID、项目编号和项目名称。
-- 模型标识只读展示。
-
-修改项目编号属于重新绑定操作，应明确提示下一次推送会创建或复用另一个平台算量单。
+- 打开页面后自动调用项目列表接口，加载当前账号可访问的项目（设计供应商只能看到关联给本供应商的项目），按更新时间倒序，支持本地筛选和刷新。
+- 不默认选中任何项目；每行提供「绑定」/「换绑」/「解绑」操作，保存项目 ID、项目编号和项目名称到模型。
+- 换绑、解绑均需页内确认：换绑后之后的推送进入新项目算量单，已推送数据不迁移；换绑到不同项目或解绑时清空本地最近同步记录，`model_key` 始终保留。
+- 推送进行中禁止绑定和解绑；推送完成时重新读取绑定，项目已变化则不写入同步结果。
 
 ### 10.3 推送前校验
 
 推送按钮触发后，先显示校验结果：
 
-- 未填写项目编号。
-- 未映射材料。
-- 已映射但缺少 `platform_material_tag`。
+- 未绑定项目（缺项目编号或名称）。
+- 未填写版本号或更新内容。
 - 组件或面编码冲突。
 - 没有可推送的算量结果。
 
-默认不允许静默跳过未映射材料。未来如增加“忽略并推送”，必须由用户显式确认。
+（原「未映射材料 / 缺少 `platform_material_tag`」校验已随材料映射一起移除。产品是否存在且启用由服务端校验，失败返回 `INVALID_PROJECT_PRODUCT`。）
 
 ### 10.4 结果展示
 
@@ -763,11 +764,11 @@ sequenceDiagram
 - [x] 增加项目编号和项目名称 UI。
 - [x] 保持现有 entityID 定位功能兼容。
 
-### 阶段 3：材料标签和 Payload Builder
+### 阶段 3：Payload Builder（原含材料标签）
 
-- [x] MappingRecord 增加 `platform_material_tag`。
-- [x] ComponentMappingRecord 增加 `platform_material_tag` 和平台组件类型。
-- [x] 更新 JSON、CSV、模型属性和界面。
+- [x] ~~MappingRecord 增加 `platform_material_tag`。~~（已随材料映射移除）
+- [x] ~~ComponentMappingRecord 增加 `platform_material_tag` 和平台组件类型。~~（已随组件映射移除）
+- [x] 组件级产品关联（`ComponentSkuMapping`）与统一产品库 ID 推送。
 - [x] 实现 QuantityPayloadBuilder。
 - [x] 完成 payload 校验、稳定排序和幂等 hash 测试。
 
@@ -812,12 +813,12 @@ sequenceDiagram
 | 决策 | 选择 | 原因 |
 | --- | --- | --- |
 | 本地扫描是否要求登录 | 是 | 插件入口即校验登录状态，未登录时所有插件功能保持锁定 |
-| Payload 数据源 | Scanner + Calculator | WorkbenchPresenter 是展示结构且面详情会懒加载 |
+| Payload 数据源 | 「按组件」页最终行（WorkbenchPresenter 组件行）+ 推送时可见节点 | 页面与推送使用同一份结果，用户所见即所推 |
 | 平台实体编码 | `persistent_id` 路径摘要 | `entityID` 不适合跨会话版本对比 |
 | model_key | 首次生成 UUID 并写入模型 | 同一模型跨保存和重启保持不变 |
 | source_version | 规范化内容 SHA-256 | 内容相同则版本和幂等键稳定 |
 | access token 存储 | 仅内存 | 降低泄露风险 |
 | refresh token 存储 | 系统安全存储 | 满足服务端安全要求 |
-| 未映射材料 | 默认阻止推送 | 避免平台收到静默缺失的算量结果 |
+| 平台产品信息来源 | 组件级产品关联，推送统一产品库 ID | 材料映射维护成本高；平台已统一产品库，服务端只需校验产品存在且启用（原「未映射材料默认阻止推送」已废弃） |
 | 网络执行位置 | 后台线程 | 避免 SketchUp UI 长时间冻结 |
 | SketchUp API 调用位置 | 主线程 | 遵守 SketchUp Ruby API 线程边界 |
