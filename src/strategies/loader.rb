@@ -13,6 +13,11 @@ module SuTakeoff
     #
     # 复用 base_strategy 的 aggregate / emit_from_container 实现（同 class），
     # 但用自定义的 name 和 match_rules（通过公开的 keyword 构造注入）。
+    #
+    # 注意：组件名不再参与计量方式判定（策略自动匹配已删除），计量与汇总只使用默认
+    # 策略和固定名称的策略。match_rules 仅在变体暴露 compute_length 时，用于为
+    # :length 容器挑选专用长度算法；内置策略都没有 compute_length，因此当前通过
+    # 本文件加载的变体不会影响任何算量结果，加载时会给出警告。
     module Loader
       def self.load_from_file!(path)
         return unless File.exist?(path)
@@ -37,12 +42,21 @@ module SuTakeoff
             rules = symbolize_keys(raw_rules)
             variant = build_variant(base, name.to_s.to_sym, rules)
             Registry.register(variant)
+            warn_inert_variant(name, variant)
           rescue RegexpError, ArgumentError => e
             warn "[SuTakeoff::Strategies::Loader] skipped #{name.inspect}: #{e.message}"
           end
         end
       rescue JSON::ParserError => e
         warn "[SuTakeoff::Strategies::Loader] JSON parse failed for #{path}: #{e.message}"
+      end
+
+      # 旧版「按组件名自动匹配」配置升级后会静默失效，这里显式提示用户改用标签或图层规则。
+      def self.warn_inert_variant(name, variant)
+        return if variant.match_rules.empty? || variant.respond_to?(:compute_length)
+
+        warn "[SuTakeoff::Strategies::Loader] #{name.inspect}: 按组件名匹配计量方式已移除，" \
+             'match_rules 不再影响算量结果，请改用算量标签或图层规则'
       end
 
       def self.build_variant(base, new_name, new_rules)
