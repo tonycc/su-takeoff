@@ -428,34 +428,10 @@ module SuTakeoff
       attr_method = tags && tags[:method]
       layer       = entity.layer && entity.layer.name
 
-      # 档 1+2：AttrDict / 图层规则（原有）
+      # AttrDict 标签 → 图层规则。组件名不参与计量方式判定（显式优于隐式）。
       method = @policy.resolve_container(layer_name: layer, attr_method: attr_method)
-
-      # 档 3：策略自动匹配（命名约定；当前无策略带匹配规则，处于休眠）
-      if method.nil?
-        matched_strategy = find_container_strategy(entity)
-        if matched_strategy && %i[length count volume].include?(matched_strategy.method)
-          method = matched_strategy.method
-        end
-      end
-
       return nil unless method
       emit_solid_by_method(entity, path, transform, method, tags, effective_tag)
-    end
-
-    # 容器级策略匹配：根据 entity 的 definition_name 查找命名匹配的非默认策略。
-    # （当前内置策略均无 match_rules，本方法处于休眠，命中恒为 nil。）
-    def find_container_strategy(entity)
-      return nil unless @policy
-      def_name = container_definition_name(entity)
-      return nil if def_name.nil? || def_name.empty?
-      registry = @policy.strategies
-      context = { definition_name: def_name }
-      registry.all.each do |s|
-        next if s.name == registry.default_for(s.method)&.name
-        return s if s.matches?(nil, context)
-      end
-      nil
     end
 
     def emit_solid_by_method(entity, path, transform, method, tags, effective_tag = nil)
