@@ -231,10 +231,18 @@ module SuTakeoff
         return nil if name.empty?
 
         record = @component_sku.get(name)
-        return nil unless record && record.respond_to?(:project_product_id)
+        return nil unless record
 
-        value = record.project_product_id.to_s.strip
-        value.empty? ? nil : value
+        # 平台已统一产品库：推送统一发产品库 ID（product.id），服务端只校验产品存在且启用，
+        # 与当前绑定项目无关。项目产品记录 ID 只在原项目内有效，换绑后会被判为无效，
+        # 仅在旧记录缺少 product_id 时兜底使用。
+        [:product_id, :project_product_id].each do |field|
+          next unless record.respond_to?(field)
+
+          value = record.public_send(field).to_s.strip
+          return value unless value.empty?
+        end
+        nil
       end
 
       # 从当前容器向外逐级查找产品关联。嵌套节点没有定义名或没有单独关联时，

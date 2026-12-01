@@ -104,6 +104,36 @@ td { padding: 6px; border: 1px solid #45475a; }
 .panel button:hover { background: #45475a; }
 .panel button:disabled { opacity: 0.45; cursor: not-allowed; }
 .cloud-hint { color: #6c7086; margin-top: 10px; line-height: 1.6; }
+.cloud-warn { color: #f9e2af; }
+.cloud-error { color: #f38ba8; }
+.cloud-project-toolbar { margin-bottom: 10px; }
+.cloud-binding-current { color: #bac2de; font-size: 12px; }
+.cloud-binding-current strong { color: #cdd6f4; }
+.cloud-binding-none { color: #f9e2af; }
+.cloud-project-search { flex: 0 1 240px; }
+.cloud-project-table td { vertical-align: middle; color: #cdd6f4; }
+.cloud-project-table tbody tr:hover td { background: #2a2b3d; }
+.cloud-project-table tr.bound td { background: #263329; }
+.cloud-project-table tr.bound:hover td { background: #2c3a30; }
+.cloud-project-code { font-weight: 600; color: #89b4fa !important; white-space: nowrap; }
+.cloud-project-address { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-project-ops { white-space: nowrap; }
+.cloud-project-badge {
+  margin-left: 4px; padding: 0 6px; border-radius: 3px; font-size: 11px;
+  background: #2f4a3a; color: #a6e3a1;
+}
+.cloud-row-btn {
+  padding: 3px 10px; margin-right: 4px; font-size: 12px;
+  border: 1px solid #45475a; border-radius: 4px;
+  background: #313244; color: #cdd6f4; cursor: pointer;
+}
+.cloud-row-btn:hover { background: #45475a; }
+.cloud-row-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.cloud-row-btn.cloud-danger-btn { color: #f38ba8; border-color: #6b3a4a; }
+.cloud-row-btn.cloud-danger-btn:hover { background: #45273a; }
+.cloud-binding-current .cloud-row-btn { margin-left: 6px; }
+.cloud-project-empty-row td { text-align: center; color: #6c7086; padding: 16px 6px; }
+.cloud-project-footer { margin-top: 4px; }
 .cloud-model-key {
   display: block;
   min-width: 0;
@@ -156,6 +186,10 @@ td { padding: 6px; border: 1px solid #45475a; }
   display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;
 }
 .cloud-push-modal-actions button { min-width: 84px; }
+.cloud-confirm-modal { width: 440px; }
+.cloud-confirm-message { margin: 12px 0 6px; color: #cdd6f4; line-height: 1.6; }
+.cloud-confirm-items { margin: 0 0 12px; padding-left: 18px; color: #a6adc8; line-height: 1.7; }
+.cloud-push-modal-actions button.cloud-confirm-danger { color: #f38ba8; border-color: #6b3a4a; }
 .login-shell {
   min-height: calc(100vh - 32px);
   display: flex;
