@@ -761,6 +761,7 @@ module SuTakeoff
         run_on_ui_thread do
           @cloud_busy = false
           clear_last_account
+          clear_sku_caches
           send_cloud_state(status_message: '已退出登录')
         end
       rescue => e
@@ -813,6 +814,7 @@ module SuTakeoff
       bound = binding.valid_project?
       project_code = binding.project_code
       project_id = bound ? binding.project_id.to_s.strip : ''
+      session_key = sku_session_key
       @sku_search_pending = @sku_search_pending.to_i + 1
       ensure_cloud_ui_pump
       Thread.new do
@@ -825,8 +827,16 @@ module SuTakeoff
                       else
                         # 平台已统一产品库：任意可见项目的产品列表都返回全部产品，
                         # 未绑定项目时借用第一个可见项目查询；推送只使用 product_id，与该项目无关。
-                        normalize_projects(api_client.projects(access_token: token)).find do |item|
-                          !item['id'].to_s.strip.empty?
+                        # 缓存借用的项目，避免每次查产品库都多一次项目列表请求。
+                        cached = @sku_fallback_project
+                        if cached && cached[:session] == session_key
+                          { 'id' => cached[:id] }
+                        else
+                          fallback = normalize_projects(api_client.projects(access_token: token)).find do |item|
+                            !item['id'].to_s.strip.empty?
+                          end
+                          @sku_fallback_project = { session: session_key, id: fallback['id'] } if fallback
+                          fallback
                         end
                       end
             unless project && project['id']
@@ -838,21 +848,45 @@ module SuTakeoff
               )
             end
 
-            api_client.project_products(
+            # 筛选项只用于目录/标签下拉，变化很少：按租户缓存，过期时与产品列表并行请求，
+            # 不额外增加加载等待；查询失败不影响产品列表，前端会按产品数据兜底。
+            filter_thread = unless cached_sku_filters(session_key)
+                              Thread.new do
+                                api_client.project_product_filter_options(access_token: token, project_id: project['id'])
+                              rescue StandardError => e
+                                code = e.respond_to?(:code) ? e.code : e.class.name
+                                puts "[SuTakeoff] search_skus: filter options unavailable #{code}"
+                                nil
+                              end
+                            end
+            products = api_client.project_products(
               access_token: token,
               project_id: project['id'],
               keyword: keyword.empty? ? nil : keyword,
               page_size: page_size
             )
+            filters = if filter_thread
+                        value = filter_thread.value
+                        @sku_filter_cache = { session: session_key, at: Time.now, value: value } if value
+                        value
+                      else
+                        cached_sku_filters(session_key)
+                      end
+            [products, filters]
           end
-          items = normalize_project_products(result)
-          total = result.is_a?(Hash) ? (result['total'] || items.size) : items.size
-          payload = JSON.generate({ req_id: req_id, total: total, items: items })
+          products, filters = result
+          items = normalize_project_products(products)
+          total = products.is_a?(Hash) ? (products['total'] || items.size) : items.size
+          payload = JSON.generate({
+            req_id: req_id, total: total, items: items,
+            filters: filters && Api::ProjectProductNormalizer.normalize_filter_options(filters)
+          })
           run_on_ui_thread do
             @sku_search_pending = [@sku_search_pending.to_i - 1, 0].max
             @dialog.execute_script("window.receiveSkuResults(#{payload})") rescue nil
           end
         rescue => e
+          @sku_fallback_project = nil # 借用的项目可能已不可见，下次重新选取
           err = JSON.generate({ req_id: req_id, error: query_error_message(e) })
           run_on_ui_thread do
             @sku_search_pending = [@sku_search_pending.to_i - 1, 0].max
@@ -899,6 +933,28 @@ module SuTakeoff
         next false unless project.is_a?(Hash)
         id.empty? ? project['code'].to_s.strip == code : project['id'].to_s.strip == id
       end
+    end
+
+    SKU_FILTER_CACHE_TTL = 30 * 60 unless defined?(SKU_FILTER_CACHE_TTL) # 开发模式重新加载时避免常量重复定义告警
+
+    # 产品库按租户区分：同一账号切换租户后，借用项目与筛选项缓存都必须失效。
+    def sku_session_key
+      subject = auth_session.state[:subject]
+      tenant_id = subject.is_a?(Hash) ? (subject['tenant_id'] || subject[:tenant_id]) : nil
+      "#{auth_session.account}|#{tenant_id}"
+    end
+
+    def cached_sku_filters(session_key)
+      cache = @sku_filter_cache
+      return nil unless cache && cache[:session] == session_key
+      return nil if Time.now - cache[:at] > SKU_FILTER_CACHE_TTL
+
+      cache[:value]
+    end
+
+    def clear_sku_caches
+      @sku_fallback_project = nil
+      @sku_filter_cache = nil
     end
 
     def normalize_project_products(result)

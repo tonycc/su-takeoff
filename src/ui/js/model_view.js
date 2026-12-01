@@ -828,7 +828,7 @@ function buildSkuCell(definitionKeys, data) {
   input.type = 'text';
   input.className = 'u-sku';
   input.autocomplete = 'off';
-  input.placeholder = '模糊搜索项目产品';
+  input.placeholder = '搜索产品编号、名称、规格';
   input.value = componentProductCode(cur)
     ? (componentProductCode(cur) + ' ' + componentProductName(cur)) : '';
 
@@ -899,7 +899,7 @@ function buildSkuCell(definitionKeys, data) {
         product_name: cur.product_name,
         project_product_code: cur.project_product_code
       });
-    });
+    }, keys);
   }
   refreshState();
   return td;
@@ -1565,7 +1565,6 @@ function fmtNum(n) {
 
 // ---------------- 项目产品下拉选择（组合框：点击展开列表，支持模糊搜索）----------------
 window._skuReqId = 0;
-window._skuActiveRow = null;
 window._skuOpenCell = null;
 
 function closeSkuDropdown(cell) {
@@ -1575,6 +1574,9 @@ function closeSkuDropdown(cell) {
   cell._skuActiveIdx = -1;
   if (window._skuOpenCell === cell) window._skuOpenCell = null;
 }
+
+var SKU_DROPDOWN_WIDTH = 760;
+var SKU_DROPDOWN_MAX_HEIGHT = 680;
 
 // 使用视口定位，避免宽面板撑开表格，并在窗口底部自动向上展开。
 function positionSkuDropdown(cell) {
@@ -1588,13 +1590,13 @@ function positionSkuDropdown(cell) {
     closeSkuDropdown(cell);
     return;
   }
-  var width = Math.min(480, vw - 16);
+  var width = Math.min(SKU_DROPDOWN_WIDTH, vw - 16);
   dd.style.width = width + 'px';
   dd.style.left = Math.max(8, Math.min(rect.left, vw - width - 8)) + 'px';
   var below = Math.max(0, vh - rect.bottom - 12);
   var above = Math.max(0, rect.top - 12);
-  var opensBelow = below >= Math.min(360, dd.scrollHeight) || below >= above;
-  dd.style.maxHeight = Math.min(460, opensBelow ? below : above) + 'px';
+  var opensBelow = below >= Math.min(480, dd.scrollHeight) || below >= above;
+  dd.style.maxHeight = Math.min(SKU_DROPDOWN_MAX_HEIGHT, opensBelow ? below : above) + 'px';
   dd.style.top = (opensBelow ? rect.bottom + 4 : rect.top - dd.getBoundingClientRect().height - 4) + 'px';
 }
 
@@ -1615,25 +1617,255 @@ function positionSkuDropdown(cell) {
   };
 })();
 
-function bindSkuAutocomplete(tr, onSelect) {
+// ---------------- 产品库共享缓存 ----------------
+// 平台已统一产品库：所有行共用一份候选列表，首次渲染时后台预加载，
+// 打开下拉即显示缓存；超过有效期后在后台刷新（图片签名约 1 小时过期）。
+var SKU_CATALOG_TTL = 5 * 60 * 1000;
+var SKU_PAGE_SIZE = 20;
+var SKU_RECENT_KEY = 'suTakeoff.recentProducts';
+var SKU_RECENT_LIMIT = 8;
+var SKU_RETRY_BACKOFF = 30 * 1000;
+
+window._skuCatalog = {
+  items: null, error: null, loadedAt: 0, requestedAt: 0, failedAt: 0, reqId: 0,
+  account: '', groups: [], tags: []
+};
+
+// 产品库按「账号 + 租户」区分：同一账号切换租户后必须丢弃旧缓存。
+function skuCatalogAccount() {
+  var auth = (window._cloudState && window._cloudState.auth) || {};
+  var subject = auth.subject || {};
+  var identity = auth.identity || {};
+  var tenantId = subject.tenant_id || identity.tenant_id || (identity.subject && identity.subject.tenant_id) || '';
+  return String(auth.account || '') + '|' + String(tenantId);
+}
+
+function skuDisplayCode(item) {
+  return item.project_product_code || item.code || item.catalog_code || '';
+}
+
+function skuProductKey(item) {
+  return String(item.product_id || item.project_product_id || item.sku_id || '');
+}
+
+// 目录筛选：一级目录取服务端 category_groups（含二级目录名单），缺失时按产品类目兜底为单级；
+// 标签取服务端标签名单与产品标签的并集。计数均按当前产品库实时统计。
+function setSkuCatalogItems(items, filters) {
+  var categoryCounts = {};
+  var tagCounts = {};
+  items.forEach(function(item) {
+    item.__code = skuDisplayCode(item).toLowerCase();
+    item.__name = String(item.name || '').toLowerCase();
+    item.__text = [skuDisplayCode(item), item.catalog_code, item.name, item.spec, item.unit,
+      (item.brand && item.brand.name), item.category_name, (item.tag_names || []).join(' ')]
+      .join(' ').toLowerCase();
+    var category = String(item.category_name || '').trim();
+    if (category) categoryCounts[category] = (categoryCounts[category] || 0) + 1;
+    (item.tag_names || []).forEach(function(tag) { tagCounts[tag] = (tagCounts[tag] || 0) + 1; });
+  });
+
+  var serverGroups = (filters && Array.isArray(filters.category_groups)) ? filters.category_groups : [];
+  var grouped = {};
+  var groups = serverGroups.map(function(group) {
+    var children = (group.children || []).map(function(name) {
+      grouped[name] = true;
+      return { name: name, count: categoryCounts[name] || 0 };
+    }).filter(function(child) { return child.count > 0; });
+    return { name: group.name, children: children,
+      count: children.reduce(function(sum, child) { return sum + child.count; }, 0) };
+  }).filter(function(group) { return group.count > 0; });
+  // 服务端分组里没有的类目（或筛选项获取失败）单独成组，保证每个产品都能被筛到。
+  Object.keys(categoryCounts).forEach(function(name) {
+    if (!grouped[name]) groups.push({ name: name, children: [{ name: name, count: categoryCounts[name] }], count: categoryCounts[name] });
+  });
+  groups.sort(function(a, b) { return a.name.localeCompare(b.name, 'zh-CN'); });
+
+  var tagNames = {};
+  ((filters && filters.tags) || []).concat(Object.keys(tagCounts)).forEach(function(tag) { tagNames[tag] = true; });
+  var tags = Object.keys(tagNames).map(function(name) { return { name: name, count: tagCounts[name] || 0 }; })
+    .filter(function(tag) { return tag.count > 0; })
+    .sort(function(a, b) { return a.name.localeCompare(b.name, 'zh-CN'); });
+
+  window._skuCatalog.items = items;
+  window._skuCatalog.groups = groups;
+  window._skuCatalog.tags = tags;
+}
+
+window.ensureSkuCatalog = function ensureSkuCatalog(force) {
+  if (!window._pluginUnlocked) return;
+  var catalog = window._skuCatalog;
+  var account = skuCatalogAccount();
+  if (catalog.account !== account) {
+    // 换账号/租户后产品库不同，丢弃旧缓存。
+    catalog.items = null; catalog.error = null; catalog.loadedAt = 0; catalog.requestedAt = 0; catalog.failedAt = 0;
+    catalog.groups = []; catalog.tags = []; catalog.account = account;
+  }
+  var now = Date.now();
+  var fresh = catalog.items && now - catalog.loadedAt < SKU_CATALOG_TTL;
+  if (!force && fresh) return;
+  if (!force && now - catalog.requestedAt < 10 * 1000) return; // 请求在途
+  // 失败后 30 秒内不自动重试，避免视图每次重绘都发起注定失败的请求；手动「刷新」不受限。
+  if (!force && catalog.failedAt && now - catalog.failedAt < SKU_RETRY_BACKOFF) return;
+  catalog.requestedAt = now;
+  catalog.reqId += 1;
+  window._skuReqId = catalog.reqId;
+  callSketchUp('search_skus', JSON.stringify({ keyword: '', req_id: catalog.reqId, page_size: 100 }));
+};
+
+window.receiveSkuResults = function(data) {
+  var catalog = window._skuCatalog;
+  if (Number(data.req_id) !== catalog.reqId) return; // 丢弃过期响应
+  catalog.requestedAt = 0;
+  if (data.error) {
+    catalog.error = data.error; // 保留旧列表，仍可继续选择
+    catalog.failedAt = Date.now();
+  } else {
+    catalog.error = null;
+    catalog.failedAt = 0;
+    setSkuCatalogItems(Array.isArray(data.items) ? data.items : [], data.filters);
+    catalog.loadedAt = Date.now();
+  }
+  var cell = window._skuOpenCell;
+  if (cell && cell.isConnected && cell._skuRender) cell._skuRender();
+};
+
+function readRecentProductKeys() {
+  try {
+    var parsed = JSON.parse(window.localStorage.getItem(SKU_RECENT_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function rememberRecentProduct(item) {
+  var key = skuProductKey(item);
+  if (!key) return;
+  var keys = readRecentProductKeys().filter(function(k) { return k !== key; });
+  keys.unshift(key);
+  try {
+    window.localStorage.setItem(SKU_RECENT_KEY, JSON.stringify(keys.slice(0, SKU_RECENT_LIMIT)));
+  } catch (e) { /* 存储不可用时忽略 */ }
+}
+
+// ---------------- 搜索与排序 ----------------
+function skuTokens(keyword) {
+  return String(keyword || '').toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+// 多关键字需全部命中；编号精确/前缀命中 > 名称前缀 > 名称包含 > 编号包含 > 其他字段 > 逐字模糊。
+function skuMatchScore(item, tokens) {
+  var score = 0;
+  for (var i = 0; i < tokens.length; i++) {
+    var t = tokens[i];
+    if (item.__code === t) score += 100;
+    else if (item.__code.indexOf(t) === 0) score += 60;
+    else if (item.__name.indexOf(t) === 0) score += 45;
+    else if (item.__name.indexOf(t) >= 0) score += 35;
+    else if (item.__code.indexOf(t) >= 0) score += 25;
+    else if (item.__text.indexOf(t) >= 0) score += 10;
+    else if (skuSubsequenceMatch(item.__text, t)) score += 1;
+    else return -1;
+  }
+  return score;
+}
+
+function skuGroupOf(name) {
+  return (window._skuCatalog.groups || []).find(function(group) { return group.name === name; }) || null;
+}
+
+// filter = { group: 一级目录, category: 二级目录, tag: 标签 }，三者同时生效。
+function skuMatchesFilter(item, filter) {
+  var category = String(item.category_name || '').trim();
+  if (filter.category) {
+    if (category !== filter.category) return false;
+  } else if (filter.group) {
+    var group = skuGroupOf(filter.group);
+    if (!group || !group.children.some(function(child) { return child.name === category; })) return false;
+  }
+  if (filter.tag && (item.tag_names || []).indexOf(filter.tag) < 0) return false;
+  return true;
+}
+
+function searchSkuItems(items, keyword, filter) {
+  var tokens = skuTokens(keyword);
+  filter = filter || {};
+  var scoped = (items || []).filter(function(item) { return skuMatchesFilter(item, filter); });
+  if (!tokens.length) return scoped;
+  return scoped
+    .map(function(item, index) { return { item: item, index: index, score: skuMatchScore(item, tokens) }; })
+    .filter(function(entry) { return entry.score >= 0; })
+    .sort(function(a, b) { return b.score - a.score || a.index - b.index; })
+    .map(function(entry) { return entry.item; });
+}
+
+function skuSubsequenceMatch(text, query) {
+  var i = 0;
+  for (var j = 0; j < text.length && i < query.length; j++) {
+    if (text[j] === query[i]) i++;
+  }
+  return i === query.length;
+}
+
+// 组件定义名去掉序号后缀，用于「按组件名称推荐」。
+function skuHintNames(keys) {
+  return (keys || []).map(function(key) {
+    return String(key || '').replace(/#\d+$/, '').replace(/[\s_\-]+\d+$/, '').trim().toLowerCase();
+  }).filter(function(name) { return name.length >= 2 && name.indexOf('未命名') < 0; });
+}
+
+function recommendSkuItems(items, hints) {
+  if (!hints.length) return [];
+  return (items || []).filter(function(item) {
+    var name = item.__name;
+    if (!name || name.length < 2) return false;
+    return hints.some(function(hint) { return hint.indexOf(name) >= 0 || name.indexOf(hint) >= 0; });
+  }).slice(0, 5);
+}
+
+function appendHighlighted(el, text, tokens) {
+  text = String(text || '');
+  var lower = text.toLowerCase();
+  var marks = [];
+  tokens.forEach(function(t) {
+    var at = lower.indexOf(t);
+    if (at >= 0) marks.push([at, at + t.length]);
+  });
+  marks.sort(function(a, b) { return a[0] - b[0]; });
+  var pos = 0;
+  marks.forEach(function(range) {
+    if (range[0] < pos) return;
+    if (range[0] > pos) el.appendChild(document.createTextNode(text.slice(pos, range[0])));
+    var mark = document.createElement('mark');
+    mark.className = 'sku-hit';
+    mark.textContent = text.slice(range[0], range[1]);
+    el.appendChild(mark);
+    pos = range[1];
+  });
+  if (pos < text.length) el.appendChild(document.createTextNode(text.slice(pos)));
+}
+
+// ---------------- 下拉组合框 ----------------
+function bindSkuAutocomplete(tr, onSelect, hintKeys) {
   var input = tr.querySelector('.u-sku');
   var dd = tr.querySelector('.sku-dropdown');
   if (!input || !dd) return;
-  tr._skuOnSelect = onSelect; // 选中项目产品后的回调（buildSkuCell 用它直接持久化组件级关联）
+  tr._skuOnSelect = onSelect; // 选中产品后的回调（buildSkuCell 用它直接持久化组件级关联）
+  tr._skuHints = skuHintNames(hintKeys);
   window._ensureSkuCloser();
 
-  // 状态：_skuItems = 当前候选列表（null = 未加载）；_skuError = 最近一次错误
-  tr._skuItems = null;
-  tr._skuError = null;
-  tr._skuTotal = 0;
-  tr._skuLoadedAt = 0;
-  tr._skuRequestedAt = 0;
   tr._skuSuppressActivate = false;
   tr._skuActiveIdx = -1;
+  tr._skuGroup = '';
   tr._skuCategory = '';
-  var timer = null;
-  input.setAttribute('aria-label', '搜索项目产品');
+  tr._skuTag = '';
+  tr._skuPage = 1;
+  var renderTimer = null;
+  input.setAttribute('aria-label', '搜索产品');
   input.setAttribute('aria-expanded', 'false');
+
+  // 渲染行时即后台预加载，打开下拉不再等待网络。
+  window.ensureSkuCatalog();
 
   function isOpen() { return dd.style.display !== 'none'; }
   function openDropdown() {
@@ -1649,141 +1881,243 @@ function bindSkuAutocomplete(tr, onSelect) {
     return input.classList.contains('has-value') ? '' : input.value.trim();
   }
 
-  function categoryNames(items) {
-    var names = {};
-    (items || []).forEach(function(item) {
-      var name = String(item.category_name || '').trim();
-      if (name) names[name] = true;
+  function currentFilterState() {
+    return { group: tr._skuGroup, category: tr._skuCategory, tag: tr._skuTag };
+  }
+  function hasActiveFilter() { return !!(tr._skuGroup || tr._skuCategory || tr._skuTag); }
+
+  function buildSelect(className, label, allText, options, value, onChange, disabled) {
+    var select = document.createElement('select');
+    select.className = 'sku-filter-select ' + className;
+    select.setAttribute('aria-label', label);
+    var all = document.createElement('option');
+    all.value = '';
+    all.textContent = allText;
+    select.appendChild(all);
+    options.forEach(function(opt) {
+      var option = document.createElement('option');
+      option.value = opt.name;
+      option.textContent = opt.name + '（' + opt.count + '）';
+      select.appendChild(option);
     });
-    return Object.keys(names).sort(function(a, b) { return a.localeCompare(b, 'zh-CN'); });
+    select.value = value || '';
+    select.disabled = !!disabled;
+    select.addEventListener('change', function() {
+      onChange(select.value);
+      tr._skuPage = 1;
+      tr._skuActiveIdx = -1;
+      render();
+      var again = dd.querySelector('.' + className);
+      if (again) again.focus();
+    });
+    return select;
   }
 
   function renderFilterBar() {
+    var catalog = window._skuCatalog;
+    var empty = !catalog.items || catalog.items.length === 0;
     var bar = document.createElement('div');
     bar.className = 'sku-filter-bar';
 
-    var label = document.createElement('span');
-    label.className = 'sku-filter-label';
-    label.textContent = '类目';
-    bar.appendChild(label);
+    var group = tr._skuGroup ? skuGroupOf(tr._skuGroup) : null;
+    bar.appendChild(buildSelect('sku-group-filter', '一级目录', '全部一级目录', catalog.groups, tr._skuGroup,
+      function(value) { tr._skuGroup = value; tr._skuCategory = ''; }, empty));
+    bar.appendChild(buildSelect('sku-category-filter', '二级目录', group ? '全部二级目录' : '请先选一级目录',
+      group ? group.children : [], tr._skuCategory,
+      function(value) { tr._skuCategory = value; }, empty || !group));
+    bar.appendChild(buildSelect('sku-tag-filter', '标签', '全部标签', catalog.tags, tr._skuTag,
+      function(value) { tr._skuTag = value; }, empty || catalog.tags.length === 0));
 
-    var select = document.createElement('select');
-    select.className = 'sku-category-filter';
-    select.setAttribute('aria-label', '筛选产品类目');
-    var all = document.createElement('option');
-    all.value = '';
-    all.textContent = '全部类目';
-    select.appendChild(all);
-
-    var categories = categoryNames(tr._skuItems || []);
-    if (tr._skuCategory && categories.indexOf(tr._skuCategory) < 0) {
-      categories.unshift(tr._skuCategory);
+    if (hasActiveFilter()) {
+      var reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'sku-refresh';
+      reset.textContent = '清除筛选';
+      reset.addEventListener('click', function(e) {
+        e.stopPropagation();
+        tr._skuGroup = ''; tr._skuCategory = ''; tr._skuTag = '';
+        tr._skuPage = 1; tr._skuActiveIdx = -1;
+        render();
+      });
+      bar.appendChild(reset);
     }
-    categories.forEach(function(category) {
-      var option = document.createElement('option');
-      option.value = category;
-      option.textContent = category;
-      select.appendChild(option);
-    });
-    select.value = tr._skuCategory;
-    select.disabled = !tr._skuItems || tr._skuItems.length === 0;
-    select.addEventListener('change', function() {
-      tr._skuCategory = select.value;
-      tr._skuActiveIdx = -1;
+
+    var spacer = document.createElement('span');
+    spacer.style.flex = '1';
+    bar.appendChild(spacer);
+
+    var refresh = document.createElement('button');
+    refresh.type = 'button';
+    refresh.className = 'sku-refresh';
+    var loading = catalog.requestedAt && Date.now() - catalog.requestedAt < 10 * 1000;
+    refresh.textContent = loading ? '刷新中…' : '刷新';
+    refresh.title = '重新加载产品库';
+    refresh.disabled = !!loading;
+    refresh.addEventListener('click', function(e) {
+      e.stopPropagation();
+      window.ensureSkuCatalog(true);
       render();
-      dd.querySelector('.sku-category-filter').focus();
     });
-    bar.appendChild(select);
+    bar.appendChild(refresh);
     return bar;
   }
 
-  function filterItems(items, keyword) {
-    var category = tr._skuCategory;
-    var categoryItems = (items || []).filter(function(item) {
-      return !category || String(item.category_name || '').trim() === category;
+  function sectionTitle(text) {
+    var div = document.createElement('div');
+    div.className = 'sku-section-title';
+    div.textContent = text;
+    return div;
+  }
+
+  function appendOptions(items, tokens, state) {
+    items.forEach(function(item) {
+      var opt = skuOption(item, tr, tokens);
+      if (state.index === tr._skuActiveIdx) opt.classList.add('active');
+      state.index += 1;
+      dd.appendChild(opt);
     });
-    return keyword ? fuzzyFilterSkus(categoryItems, keyword) : categoryItems;
+  }
+
+  function goToPage(page) {
+    tr._skuPage = page;
+    tr._skuActiveIdx = -1;
+    render();
+    dd.scrollTop = 0;
+  }
+
+  function renderPager(page, pages, matchedCount, total, filtered) {
+    var foot = document.createElement('div');
+    foot.className = 'sku-opt sku-foot sku-pager';
+    var info = document.createElement('span');
+    info.className = 'sku-pager-info';
+    info.textContent = filtered ? '匹配 ' + matchedCount + ' / ' + total + ' 条' : '共 ' + total + ' 条';
+    foot.appendChild(info);
+    if (pages > 1) {
+      var nav = document.createElement('span');
+      nav.className = 'sku-pager-nav';
+      var prev = document.createElement('button');
+      prev.type = 'button';
+      prev.className = 'sku-page-btn';
+      prev.textContent = '上一页';
+      prev.disabled = page <= 1;
+      prev.addEventListener('click', function(e) { e.stopPropagation(); goToPage(page - 1); });
+      var label = document.createElement('span');
+      label.className = 'sku-page-label';
+      label.textContent = '第 ' + page + ' / ' + pages + ' 页';
+      var next = document.createElement('button');
+      next.type = 'button';
+      next.className = 'sku-page-btn';
+      next.textContent = '下一页';
+      next.disabled = page >= pages;
+      next.addEventListener('click', function(e) { e.stopPropagation(); goToPage(page + 1); });
+      nav.appendChild(prev);
+      nav.appendChild(label);
+      nav.appendChild(next);
+      foot.appendChild(nav);
+    }
+    return foot;
   }
 
   function render() {
+    var catalog = window._skuCatalog;
     dd.innerHTML = '';
     dd.appendChild(renderFilterBar());
-    if (tr._skuItems === null) {
-      dd.appendChild(skuInfoOption('加载中…'));
+    if (catalog.items === null) {
+      dd.appendChild(skuInfoOption(catalog.error ? '查询失败：' + catalog.error : '正在加载产品库…'));
       positionSkuDropdown(tr);
       return;
     }
-    if (tr._skuError) {
-      dd.appendChild(skuInfoOption('查询失败：' + tr._skuError));
-      positionSkuDropdown(tr);
-      return;
-    }
+    if (catalog.error) dd.appendChild(skuInfoOption('刷新失败，显示的是上次加载的产品：' + catalog.error));
+
     var kw = currentFilter();
-    var filtered = filterItems(tr._skuItems, kw);
-    if (filtered.length === 0) {
-      dd.appendChild(skuInfoOption(tr._skuCategory ? '当前类目下无匹配产品' : '无匹配产品'));
-      positionSkuDropdown(tr);
-      return;
+    var tokens = skuTokens(kw);
+    var matched = searchSkuItems(catalog.items, kw, currentFilterState());
+    var pages = Math.max(1, Math.ceil(matched.length / SKU_PAGE_SIZE));
+    var page = Math.min(Math.max(1, tr._skuPage || 1), pages);
+    tr._skuPage = page;
+    tr._skuPages = pages;
+    var state = { index: 0 };
+
+    // 无关键字、无筛选的第一页，先给出按组件名称推荐与最近使用，减少翻找。
+    if (!tokens.length && !hasActiveFilter() && page === 1) {
+      var byKey = {};
+      catalog.items.forEach(function(item) { byKey[skuProductKey(item)] = item; });
+      var recent = readRecentProductKeys().map(function(key) { return byKey[key]; }).filter(Boolean);
+      var recommended = recommendSkuItems(catalog.items, tr._skuHints || []).filter(function(item) {
+        return recent.indexOf(item) < 0;
+      });
+      if (recommended.length) {
+        dd.appendChild(sectionTitle('按组件名称推荐'));
+        appendOptions(recommended, tokens, state);
+      }
+      if (recent.length) {
+        dd.appendChild(sectionTitle('最近使用'));
+        appendOptions(recent, tokens, state);
+      }
+      if (recommended.length || recent.length) dd.appendChild(sectionTitle('全部产品'));
     }
-    filtered.forEach(function(it, idx) {
-      var opt = skuOption(it, tr);
-      if (idx === tr._skuActiveIdx) opt.classList.add('active');
-      dd.appendChild(opt);
-    });
-    var foot = document.createElement('div');
-    foot.className = 'sku-opt sku-foot';
-    foot.textContent = (kw || tr._skuCategory)
-      ? '匹配 ' + filtered.length + ' / ' + tr._skuItems.length + ' 条'
-      : '共 ' + (tr._skuTotal || tr._skuItems.length) + ' 条';
-    dd.appendChild(foot);
+
+    if (matched.length === 0) {
+      dd.appendChild(skuInfoOption(hasActiveFilter() ? '当前筛选条件下无匹配产品' : '无匹配产品，可尝试更换关键字或筛选条件'));
+    } else {
+      appendOptions(matched.slice((page - 1) * SKU_PAGE_SIZE, page * SKU_PAGE_SIZE), tokens, state);
+    }
+
+    dd.appendChild(renderPager(page, pages, matched.length, catalog.items.length,
+      tokens.length > 0 || hasActiveFilter()));
     positionSkuDropdown(tr);
   }
   tr._skuRender = render;
 
-  function fetchSkus(keyword) {
-    tr._skuRequestedAt = Date.now();
-    window._skuReqId += 1;
-    window._skuActiveRow = tr;
-    callSketchUp('search_skus', JSON.stringify({
-      keyword: keyword, req_id: window._skuReqId, page_size: 100
-    }));
+  function options() { return dd.querySelectorAll('.sku-product'); }
+
+  // 只切换高亮样式，不重绘列表，避免图片反复加载。
+  function moveActive(delta) {
+    var opts = options();
+    if (!opts.length) return;
+    if (opts[tr._skuActiveIdx]) opts[tr._skuActiveIdx].classList.remove('active');
+    tr._skuActiveIdx = (tr._skuActiveIdx + delta + opts.length) % opts.length;
+    var active = opts[tr._skuActiveIdx];
+    active.classList.add('active');
+    if (active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
   }
 
-  // 点击/聚焦：展开下拉；首次打开时拉取默认列表
+  // 点击/聚焦：立即展开缓存列表；缓存过期时后台刷新
   function activate() {
     if (tr._skuSuppressActivate) return;
+    if (isOpen() && window._skuOpenCell === tr) return; // focus 与 click 连续触发时只渲染一次
     openDropdown();
+    tr._skuActiveIdx = -1;
+    window.ensureSkuCatalog();
     render();
-    // 图片地址有有效期；再次打开时定期刷新候选，避免长期使用过期签名。
-    // 一次点击会先后触发 focus 与 click，刚发出的请求未返回前不再重复请求。
-    var now = Date.now();
-    var stale = tr._skuItems === null || now - tr._skuLoadedAt > 5 * 60 * 1000;
-    if (stale && now - tr._skuRequestedAt > 10 * 1000) fetchSkus('');
   }
   input.addEventListener('focus', activate);
   input.addEventListener('click', activate);
   dd.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
-      // 焦点移回输入框会触发 focus → activate，需屏蔽，否则会重新打开并请求。
+      // 焦点移回输入框会触发 focus → activate，需屏蔽，否则会重新打开。
       closeDropdown();
       tr._skuSuppressActivate = true;
       try { input.focus(); } finally { tr._skuSuppressActivate = false; }
     }
   });
 
-  // 输入：即时本地模糊过滤 + 防抖请求平台更新候选
+  // 输入：本地即时筛选（产品库已整体缓存，无需逐字请求平台）
   input.addEventListener('input', function() {
-    clearTimeout(timer);
     // 手动编辑即视为撤销已选，需重新从下拉选择才会写回 sku 字段
     input.classList.remove('has-value');
     tr.dataset.skuId = '';
     tr.dataset.skuCode = '';
     tr.dataset.skuName = '';
     tr._skuActiveIdx = -1;
+    tr._skuPage = 1;
     openDropdown();
-    render(); // 先用现有候选即时过滤，不等网络
-    var kw = input.value.trim();
-    timer = setTimeout(function() { fetchSkus(kw); }, 300);
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(function() {
+      render();
+      dd.scrollTop = 0;
+      if (input.value.trim()) moveActive(1); // 有关键字时默认高亮第一条，回车即可选中
+    }, 60);
   });
 
   // 键盘导航：↑/↓ 移动高亮，Enter 选中，Esc 关闭
@@ -1793,62 +2127,22 @@ function bindSkuAutocomplete(tr, onSelect) {
       if (e.key === 'ArrowDown') { activate(); e.preventDefault(); }
       return;
     }
-    var opts = dd.querySelectorAll('.sku-opt:not(.sku-opt-info):not(.sku-foot)');
-    if (opts.length === 0) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      var delta = e.key === 'ArrowDown' ? 1 : -1;
-      tr._skuActiveIdx = (tr._skuActiveIdx + delta + opts.length) % opts.length;
-      render();
-      var active = dd.querySelectorAll('.sku-opt:not(.sku-opt-info):not(.sku-foot)')[tr._skuActiveIdx];
-      if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+      moveActive(e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'PageDown' || e.key === 'PageUp') {
+      // 翻页：PageDown 下一页，PageUp 上一页
+      e.preventDefault();
+      var target = (tr._skuPage || 1) + (e.key === 'PageDown' ? 1 : -1);
+      if (target >= 1 && target <= (tr._skuPages || 1)) goToPage(target);
     } else if (e.key === 'Enter') {
+      var opts = options();
       if (tr._skuActiveIdx >= 0 && opts[tr._skuActiveIdx]) {
         e.preventDefault();
         opts[tr._skuActiveIdx].click();
       }
     }
   });
-}
-
-window.receiveSkuResults = function(data) {
-  if (Number(data.req_id) !== window._skuReqId) return; // 丢弃过期响应
-  var tr = window._skuActiveRow;
-  if (!tr || !tr.isConnected) return; // 行已重建/分离则忽略
-  if (data.error) {
-    tr._skuError = data.error;
-    tr._skuItems = tr._skuItems || [];
-  } else {
-    tr._skuError = null;
-    tr._skuItems = data.items || [];
-    tr._skuTotal = data.total || tr._skuItems.length;
-    tr._skuLoadedAt = Date.now();
-  }
-  tr._skuActiveIdx = -1;
-  if (tr._skuRender) tr._skuRender();
-};
-
-// 模糊过滤：优先子串命中，其次子序列（逐字乱序跳跃）命中；大小写不敏感
-function fuzzyFilterSkus(items, kw) {
-  var q = kw.toLowerCase();
-  var sub = [], fuzzy = [];
-  items.forEach(function(it) {
-    var displayCode = it.project_product_code || it.code || it.catalog_code || '';
-    var t = [displayCode, it.catalog_code, it.name, it.spec, it.unit,
-      (it.brand && it.brand.name), it.category_name, (it.tag_names || []).join(' ')]
-      .join(' ').toLowerCase();
-    if (t.indexOf(q) >= 0) sub.push(it);
-    else if (skuSubsequenceMatch(t, q)) fuzzy.push(it);
-  });
-  return sub.concat(fuzzy);
-}
-
-function skuSubsequenceMatch(text, query) {
-  var i = 0;
-  for (var j = 0; j < text.length && i < query.length; j++) {
-    if (text[j] === query[i]) i++;
-  }
-  return i === query.length;
 }
 
 // 提示性占位项（加载中 / 无结果 / 失败），不可点击
@@ -1865,7 +2159,8 @@ function skuUnitLabel(unit) {
   return labels[unit] || unit;
 }
 
-function skuOption(item, tr) {
+function skuOption(item, tr, tokens) {
+  tokens = tokens || [];
   var div = document.createElement('div');
   div.className = 'sku-opt sku-product';
 
@@ -1899,12 +2194,12 @@ function skuOption(item, tr) {
   main.className = 'sku-opt-main';
   var code = document.createElement('span');
   code.className = 'sku-opt-code';
-  code.textContent = item.project_product_code || item.code || item.catalog_code || '(无编号)';
+  appendHighlighted(code, skuDisplayCode(item) || '(无编号)', tokens);
   main.appendChild(code);
   if (item.name) {
     var name = document.createElement('div');
     name.className = 'sku-opt-name';
-    name.textContent = item.name;
+    appendHighlighted(name, item.name, tokens);
     main.appendChild(name);
   }
   content.appendChild(main);
@@ -1955,6 +2250,7 @@ function skuOption(item, tr) {
     tr.dataset.skuCode = displayCode;
     tr.dataset.skuName = item.name || '';
     closeSkuDropdown(tr);
+    rememberRecentProduct(item);
     if (tr._skuOnSelect) tr._skuOnSelect(item);
   };
   return div;
