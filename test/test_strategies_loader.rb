@@ -133,5 +133,35 @@ module SuTakeoff
         refute variant.matches?(item, definition_name: 'YY')
       end
     end
+
+    def test_warns_that_name_based_match_rules_no_longer_affect_results
+      Tempfile.create(['strategies', '.json']) do |f|
+        f.write(JSON.generate({
+          'brick_wall' => {
+            'base_strategy' => 'solid_volume',
+            'match_rules' => { 'definition_name_includes' => ['砖墙'] }
+          }
+        }))
+        f.close
+
+        _out, err = capture_io { Strategies::Loader.load_from_file!(f.path) }
+
+        assert_match(/brick_wall/, err)
+        assert_match(/按组件名匹配计量方式已移除/, err)
+        refute_nil Strategies::Registry.get(:brick_wall)
+      end
+    end
+
+    def test_variant_without_match_rules_loads_silently
+      Tempfile.create(['strategies', '.json']) do |f|
+        f.write(JSON.generate({ 'plain' => { 'base_strategy' => 'solid_count' } }))
+        f.close
+
+        _out, err = capture_io { Strategies::Loader.load_from_file!(f.path) }
+
+        assert_empty err
+        refute_nil Strategies::Registry.get(:plain)
+      end
+    end
   end
 end
