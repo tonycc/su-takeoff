@@ -6,7 +6,6 @@ module SuTakeoff
       def self.register_all!
         Registry.register(FaceArea.new,       default_for: :area)
         Registry.register(FaceLinear.new)
-        Registry.register(InstanceCount.new)
         Registry.register(SolidVolume.new,    default_for: :volume)
         Registry.register(SolidLinear.new,    default_for: :length)
         Registry.register(SolidCount.new,     default_for: :count)

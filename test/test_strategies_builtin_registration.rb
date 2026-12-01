@@ -3,13 +3,11 @@ require 'src/strategies/base'
 require 'src/strategies/registry'
 require 'src/strategies/face_area'
 require 'src/strategies/face_linear'
-require 'src/strategies/instance_count'
 require 'src/strategies/solid_volume'
 require 'src/strategies/solid_linear'
 require 'src/strategies/solid_count'
 require 'src/strategies/skip'
 require 'src/strategies/builtin'
-require 'src/strategies/loader'
 
 module SuTakeoff
   class TestStrategiesBuiltinRegistration < Minitest::Test
@@ -22,8 +20,6 @@ module SuTakeoff
       # 恢复全局 Registry 到默认 builtin 状态，避免污染其他测试
       Strategies::Registry.reset!
       Strategies::Builtin.register_all!
-      strategies_json = File.join(File.expand_path('..', __dir__), 'data', 'strategies.json')
-      Strategies::Loader.load_from_file!(strategies_json)
     end
 
     def test_face_area_registered_and_default_for_area
@@ -47,21 +43,15 @@ module SuTakeoff
       assert_equal :skip, Strategies::Registry.default_for(:skip).name
     end
 
-    def test_all_seven_strategies_registered
-      # face_area, face_linear, instance_count, solid_volume,
-      # solid_linear, solid_count, skip
-      assert_equal 7, Strategies::Registry.all.size
+    def test_all_six_strategies_registered
+      # face_area, face_linear, solid_volume, solid_linear, solid_count, skip
+      assert_equal 6, Strategies::Registry.all.size
     end
 
     def test_face_linear_registered_without_default
       # face_linear 也是 method=:length，但不是 default_for(:length)
       # default_for(:length) 应该是 solid_linear，face_linear 通过 get 取
       assert_kind_of Strategies::FaceLinear, Strategies::Registry.get(:face_linear)
-    end
-
-    def test_instance_count_registered_without_default
-      # instance_count 也是 method=:count，但 default 是 solid_count
-      assert_kind_of Strategies::InstanceCount, Strategies::Registry.get(:instance_count)
     end
   end
 end

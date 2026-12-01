@@ -39,14 +39,12 @@ require 'src/strategies/base'
 require 'src/strategies/registry'
 require 'src/strategies/face_area'
 require 'src/strategies/face_linear'
-require 'src/strategies/instance_count'
 require 'src/strategies/solid_volume'
 require 'src/strategies/solid_linear'
 require 'src/strategies/solid_count'
 require 'src/strategies/skip'
 require 'src/length_calculators/base'
 require 'src/strategies/builtin'
-require 'src/strategies/loader'
 require 'src/takeoff_policy'
 require 'src/calculator'
 require 'src/api/api_error'
@@ -61,7 +59,6 @@ require 'src/api/sync_outbox'
 require 'src/api/quantity_sync_service'
 
 SuTakeoff::Strategies::Builtin.register_all!
-SuTakeoff::Strategies::Loader.load_from_file!(File.join(ROOT, 'data', 'strategies.json'))
 
 include SuTakeoff
 
