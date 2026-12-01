@@ -66,7 +66,7 @@ class TestQuantityPayloadBuilder < Minitest::Test
     refute component.key?(:project_product_id)
   end
 
-  def test_includes_project_product_id_from_component_definition_mapping
+  def test_sends_catalog_product_id_from_component_definition_mapping
     item = SuTakeoff::ScanItem.face(
       face_id: 1,
       face_persistent_id: 101,
@@ -100,7 +100,26 @@ class TestQuantityPayloadBuilder < Minitest::Test
     result = build([item], [], component_sku: component_sku, hierarchy: hierarchy)
 
     component = result.payload[:components].first
-    assert_equal 'project-product-1', component[:project_product_id]
+    # 统一产品库：发产品库 ID，而不是只在原项目内有效的项目产品记录 ID。
+    assert_equal 'product-1', component[:project_product_id]
+  end
+
+  def test_legacy_mapping_without_product_id_falls_back_to_project_product_id
+    item = SuTakeoff::ScanItem.face(
+      face_id: 1, face_persistent_id: 101, su_material: 'paint', area: 10.0,
+      normal: [0, 0, 1], width: 2.0, height: 5.0, layer_name: '墙面',
+      component_path: ['客厅'], component_path_ids: [10], component_path_persistent_ids: [1001]
+    )
+    component_sku = SuTakeoff::ComponentSkuMapping.new
+    component_sku.set_project_product(
+      '橱柜', project_product_id: 'legacy-project-product', product_id: nil,
+      catalog_code: 'P-001', product_name: '白橡木柜体', project_product_code: nil
+    )
+    hierarchy = { entity_id: 0, definition_name: nil,
+                  children: [{ entity_id: 10, definition_name: '橱柜', children: [] }] }
+
+    component = build([item], [], component_sku: component_sku, hierarchy: hierarchy).payload[:components].first
+    assert_equal 'legacy-project-product', component[:project_product_id]
   end
 
   def test_includes_component_quantity_tag_from_current_component_row
@@ -238,7 +257,7 @@ class TestQuantityPayloadBuilder < Minitest::Test
 
     result = build([item], [], component_sku: component_sku, hierarchy: hierarchy)
 
-    assert_equal 'inner-product', result.payload[:components].first[:project_product_id]
+    assert_equal 'product-inner', result.payload[:components].first[:project_product_id]
   end
 
   def test_nested_component_falls_back_to_outer_definition_mapping
@@ -263,7 +282,7 @@ class TestQuantityPayloadBuilder < Minitest::Test
 
     result = build([item], [], component_sku: component_sku, hierarchy: hierarchy)
 
-    assert_equal 'outer-product', result.payload[:components].first[:project_product_id]
+    assert_equal 'product-outer', result.payload[:components].first[:project_product_id]
   end
 
   def test_uses_non_empty_fallback_name_for_blank_component_definition

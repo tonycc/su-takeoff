@@ -33,7 +33,7 @@ function cloudSyncMessage(error) {
     return '算量数据格式不符合接口要求，请检查项目编号、组件名称和计量单位';
   }
   if (code === 'INVALID_PROJECT_PRODUCT') {
-    return '组件关联的项目产品无效、已停用或不属于当前项目';
+    return '组件关联的产品已不存在或已停用，请在产品信息列重新选择';
   }
   if (code === 'INVALID_QUANTITY_PAYLOAD') {
     return '算量数据不符合接口要求，请检查项目绑定和算量结果';
@@ -432,7 +432,7 @@ window.bindCloudProject = function bindCloudProject(projectId) {
       '换绑到「' + projectLabel(project) + '」后：\n' +
       '· 之后的推送将进入新项目的算量单';
     if (binding.last_sheet_id) message += '，已推送到原项目的数据不会迁移';
-    message += '\n· 组件已关联的项目产品属于原项目，需要重新选择\n\n确定换绑吗？';
+    message += '\n\n确定换绑吗？';
     if (!window.confirm(message)) return;
   }
   callSketchUp('save_project_binding', JSON.stringify({
