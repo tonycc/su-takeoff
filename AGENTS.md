@@ -95,7 +95,7 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 - **`http_response.rb`** — `HttpResponse` 值对象（status/body/headers），`ApiClient` 内部使用。
 - **`api_client.rb`** — HTTP 客户端。9 个接口：`login`（请求体字段 `account`，服务端兼容旧 `username`）/ `refresh` / `logout` / `me`（`/identity/me`）/ `push_quantities` / `materials`（`GET /api/v1/su/materials` 供应链 SKU/产品查询，支持 `keyword`/`category_id`/`brand_id`/`status`/`page`/`page_size`；插件界面未使用，仅联调脚本检查契约）/ `projects`、`project_products`（管理端 `GET /api/v1/supply/projects[/{id}/products]`，供项目绑定与组件关联项目产品；非契约推荐的插件接口，需 `project:read`；平台已统一产品库，任意项目的产品列表都返回全部启用产品，且不分页）/ `project_product_filter_options`（`/products/filter-options`，一级/二级目录 `category_groups` 与标签）。超时配置：连接 10s、登录 30s、推送 120s。`normalize_base_url` 在 `environment=production` 时强制 HTTPS。支持 `transport:` 注入（测试用 mock）。
 - **`project_product_normalizer.rb`** — 整理 `/supply/projects/{id}/products` 返回的产品（编号 / 名称 / 规格 / 单位 / 标签 / 图片），供产品选择框展示。相对图片地址按 API Base URL 解析（HtmlDialog 从 `file://` 加载），仅放行 http/https 网络图片；`tag_names` 规范为字符串数组。`normalize_filter_options` 整理目录分组与标签筛选项。
-- **`credential_store.rb`** — Token 安全存储抽象。`CredentialStore.default` 按平台分派：macOS → `MacOSKeychainStore`（系统 Keychain），其他 → `UnavailableStore`（降级为进程内会话）。`MemoryCredentialStore` 供测试。**当前仅实现 macOS Keychain，Windows Credential Manager 未实现**。
+- **`credential_store.rb`** — Token 安全存储抽象。`CredentialStore.default` 按平台分派：macOS → `MacOSKeychainStore`（`security` CLI 操作系统 Keychain）；Windows → `WindowsCredentialStore`（Fiddle 调 advapi32 `CredWriteW/CredReadW/CredDeleteW/CredFree`，普通凭据，`CRED_PERSIST_LOCAL_MACHINE`，TargetName = `<namespace>:<account>`，blob 为 UTF-8 字节、上限 2560 字节；`WinCredNative` 封装系统调用并按 x64 布局手工打包 `CREDENTIALW`，可注入假实现测试；系统接口加载失败时降级）；其他 → `UnavailableStore`（降级为进程内会话）。`MemoryCredentialStore` 供测试。
 - **`auth_session.rb`** — 会话状态机。状态：`signed_out → authenticating → signed_in / tenant_selection_required / error`。`login` 支持多租户（`TENANT_SELECTION_REQUIRED` 时返回租户列表）；`restore` 从安全存储恢复会话；`refresh!` 刷新 access_token；`with_access_token_retry` 401 单次重试（防循环）；`can_push?` 校验 `quantity:ingest` 权限。access_token 存内存，refresh_token 存 CredentialStore。
 - **`project_binding.rb`** — 项目绑定，持久化到模型 `AttributeDictionary`（`su_takeoff_cloud` / `binding`）。字段：`project_id` / `project_code` / `project_name` / `model_key`（自动生成 UUID，解绑也保留）/ `last_payload_hash` / `last_idempotency_key` / `last_sheet_id` / `last_model_version_id` / `last_synced_at`。`update_project!` 换到不同项目时清空同步记录（同项目或旧绑定按编号补 ID 时保留）；`clear_project!` 解绑；推送在后台线程，完成时用 `mark_synced_if_unchanged!` 重新读取绑定，项目已变更或已解绑则不写入。Dialog 的 `save_project_binding` / `clear_project_binding` 在推送中拒绝。
 - **`quantity_payload_builder.rb`** — 消费 Scanner 结果 + 组件层级（hierarchy）+ 组件产品关联 + Policy + Binding，输出 `BuildResult(payload, payload_hash, issues)`。稳定编码：`c-<SHA256[0,16]>` / `f-<SHA256[0,16]>` / `p-<SHA256[0,16]>`（前缀区分 component/face/part）。规范化：按 code 排序、4 位小数、洞口扣减。`payload_hash = SHA256(JSON)`，用于幂等。组件级发送 `quantity_tag` / `project_product_id`（值为统一产品库的 `product_id`，服务端只校验产品存在且启用，与绑定项目无关；旧记录缺 `product_id` 时兜底用项目产品记录 ID），顶层发送 `model_version_no` / `update_content`（参与 hash）；不发送 `material_tag`（服务端已改为可选）与 `designer_account`（服务端按登录会话自动记录）。
@@ -111,7 +111,7 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 - ✅ 阶段 3：Payload Builder（QuantityPayloadBuilder；原材料标签方案已废弃，改为组件级产品关联 + 统一产品库 ID）
 - ✅ 阶段 4：推送和失败恢复（SyncService / Outbox / 推送 UI / 后台线程）
 - ⬜ 阶段 0：服务端契约确认（生产 URL / 错误结构 / component_type 枚举 / payload 限制等 10 项待确认）
-- ⬜ 阶段 5：联调与发布（测试租户验证 / 多租户 / 幂等 / 大模型 413 / Windows 安全存储）
+- ⬜ 阶段 5：联调与发布（测试租户验证 / 多租户 / 幂等 / 大模型 413 / Windows 凭据管理器实机验证）
 
 ### 前端（HtmlDialog 内运行，全局命名空间）
 
@@ -171,7 +171,7 @@ Scanner → WorkbenchPresenter → JSON → frontend _workbench → renderPositi
 - **响应式数据流**：任何变更触发 `send_workbench_state` → 前端 `_workbench` 被替换 → 所有视图重绘。切视图不调 Ruby。
 - **ComponentInstance vs Group 坐标空间**：`entity.definition.entities` 返回定义层边（不含实例 scale），`entity.volume` 和 `entity.bounds` 含实例 transform。`build_length_ctx` 中 `edge_scale = parent_scale × entity_scale` 统一两套坐标系。
 - **显式优于隐式**：会改变算量结果的判定必须有视觉锚点。几何启发只能产生「待确认建议」，不默默改结果。
-- **Token 安全**：access_token 仅存内存，refresh_token 存系统安全存储（macOS Keychain）。密码不入日志、不持久化。安全存储不可用时降级为进程内会话（重启需重新登录）。
+- **Token 安全**：access_token 仅存内存，refresh_token 存系统安全存储（macOS Keychain / Windows 凭据管理器）。密码不入日志、不持久化。安全存储不可用时降级为进程内会话（重启需重新登录）。
 - **推送幂等**：`idempotency_key = su-v2-<model_key>-<payload_hash[0,16]>`，payload_hash 基于规范化 JSON 的 SHA256。同一模型内容不变则 key 不变，服务端据此去重。
 - **`source_version` 服务端上限 64 字符**：联调实测 64→200 / 65→500（超长触发服务端未捕获异常，返回 500 而非 422）。`QuantityPayloadBuilder` 必须用 `sha256:<payload_hash[0,16]>`（23 字符），切勿改回完整 64 位 hash（71 字符会恒 500）。payload_hash 不含 source_version，截断不影响幂等键。
 - **云端同步不阻塞 UI**：推送在后台线程执行（`Thread.new`），结果通过 `dialog.execute_script` 回主线程派发。Dialog 销毁后安全跳过回调。
@@ -186,7 +186,7 @@ Scanner → WorkbenchPresenter → JSON → frontend _workbench → renderPositi
 - **Scanner `collect_container`（~110 行）是容器决议的核心**。修改时注意 4 条分支（复合标签 / try_emit_solid / 纯边线 / 下钻）的互斥与顺序。
 - **新增 API 接口**：在 `ApiClient` 中添加方法（参照现有接口的模式），`AuthSession` 或 `QuantitySyncService` 中编排调用。所有 HTTP 错误统一转 `ApiError`。测试通过 `transport:` mock 注入，不发真实请求。
 - **Payload 字段变更**：修改 `QuantityPayloadBuilder` 时注意稳定编码（code 排序 + 4 位小数 + SHA256 幂等 hash）。任何字段变更都会改变 `payload_hash`，触发重新推送。设计文档 §7 和契约文档 `su-plugin-integration.md` 是字段定义的权威来源。
-- **CredentialStore 平台扩展**：当前仅实现 macOS Keychain（`security` CLI）。新增平台需继承 `CredentialStore` 基类实现 `read/write/delete`，并在 `CredentialStore.default` 中注册平台判断。
+- **CredentialStore 平台扩展**：已实现 macOS Keychain（`security` CLI）与 Windows 凭据管理器（Fiddle / advapi32）。新增平台需继承 `CredentialStore` 基类实现 `read/write/delete/available?`，并在 `CredentialStore.default` 中注册平台判断；系统调用失败必须吞掉并降级，不得阻塞登录。
 
 ## 沟通语言
 
