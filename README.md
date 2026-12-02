@@ -40,18 +40,16 @@ su-takeoff/
 │   │   ├── quantity_payload_builder.rb # SU v2 payload 构建
 │   │   ├── quantity_sync_service.rb    # 推送、重试、成功/失败结果
 │   │   └── sync_outbox.rb     # 本地失败队列
-│   ├── strategies/            # 算量策略库（7 个内置 + 自定义变体）
+│   ├── strategies/            # 算量策略库（6 个内置）
 │   │   ├── base.rb            # 抽象基类（matches? 自动匹配规则）
 │   │   ├── registry.rb        # 实例化 Registry（DI 友好，类方法委托 global）
 │   │   ├── face_area.rb       # :area 默认，含洞口扣减
 │   │   ├── face_linear.rb     # :length 启发式线材
-│   │   ├── instance_count.rb  # :count 整件计数
 │   │   ├── solid_volume.rb    # :volume 默认
 │   │   ├── solid_linear.rb    # :length 默认
 │   │   ├── solid_count.rb     # :count 默认
 │   │   ├── skip.rb            # :skip 占位
-│   │   ├── builtin.rb         # register_all! 集中注册
-│   │   └── loader.rb          # data/strategies.json 加载用户变体
+│   │   └── builtin.rb         # register_all! 集中注册
 │   ├── length_calculators/    # 长度算法库
 │   │   ├── base.rb
 │   │   ├── baseline.rb        # AttrDict baseline_id 边
@@ -73,8 +71,7 @@ su-takeoff/
 ├── data/
 │   ├── config.json            # 标签定义、图层规则、启发式阈值
 │   ├── api_config.json        # API 环境和 Base URL（非敏感配置）
-│   ├── component_sku_mapping.json # 组件产品关联（本地，未纳入版本库）
-│   └── strategies.json        # 用户自定义 Strategy 变体（base_strategy + match_rules）
+│   └── component_sku_mapping.json # 组件产品关联（本地，未纳入版本库）
 ├── test/                      # Minitest 单元测试（独立于 SU 运行时）
 ├── tools/
 │   ├── pack_rbz.rb            # 打包 RBZ 安装包
@@ -155,4 +152,4 @@ ruby -Itest test/test_wall_model.rb
 ruby -Itest test/test_quantity_payload_builder.rb
 ```
 
-单测覆盖数据模型、计算器、策略决议、长度算法库、产品关联与云端同步（API 客户端、会话、项目绑定、payload、推送、outbox），均独立于 SU 运行时。Scanner / Dialog 需在 SketchUp 内手动验证。`test_helper.rb` 自动注册内置策略 + 加载 `data/strategies.json`，单测无需手动 setup。
+单测覆盖数据模型、计算器、策略决议、长度算法库、产品关联与云端同步（API 客户端、会话、项目绑定、payload、推送、outbox），均独立于 SU 运行时。Scanner / Dialog 需在 SketchUp 内手动验证。`test_helper.rb` 自动注册内置策略，单测无需手动 setup。

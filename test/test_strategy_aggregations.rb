@@ -1,7 +1,6 @@
 require_relative 'test_helper'
 require 'src/strategies/base'
 require 'src/strategies/face_linear'
-require 'src/strategies/instance_count'
 require 'src/strategies/solid_volume'
 require 'src/strategies/solid_linear'
 require 'src/strategies/solid_count'
@@ -15,12 +14,6 @@ module SuTakeoff
                         layer_name: 'L0', component_path: ['R'], component_path_ids: [1])
       # qty_length 为 nil → fallback 到 height
       assert_in_delta 8.0, Strategies::FaceLinear.new.aggregate([a], {}), 0.001
-    end
-
-    def test_instance_count_sums_qty
-      a = ScanItem.instance(face_id: 10, su_material: 'lamp',
-                            layer_name: 'L0', component_path: ['R'], component_path_ids: [1])
-      assert_equal 2.0, Strategies::InstanceCount.new.aggregate([a, a], {})
     end
 
     def test_solid_volume_sums_qty_volume
@@ -53,7 +46,6 @@ module SuTakeoff
 
     def test_all_strategies_expose_correct_method
       assert_equal :length, Strategies::FaceLinear.new.method
-      assert_equal :count,  Strategies::InstanceCount.new.method
       assert_equal :volume, Strategies::SolidVolume.new.method
       assert_equal :length, Strategies::SolidLinear.new.method
       assert_equal :count,  Strategies::SolidCount.new.method

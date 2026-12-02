@@ -3,13 +3,11 @@ require 'src/strategies/base'
 require 'src/strategies/registry'
 require 'src/strategies/face_area'
 require 'src/strategies/face_linear'
-require 'src/strategies/instance_count'
 require 'src/strategies/solid_volume'
 require 'src/strategies/solid_linear'
 require 'src/strategies/solid_count'
 require 'src/strategies/skip'
 require 'src/strategies/builtin'
-require 'src/strategies/loader'
 require 'src/takeoff_policy'
 
 module SuTakeoff
@@ -22,8 +20,6 @@ module SuTakeoff
       # 恢复全局 Registry 到默认 builtin 状态，避免污染其他测试
       Strategies::Registry.reset!
       Strategies::Builtin.register_all!
-      strategies_json = File.join(File.expand_path('..', __dir__), 'data', 'strategies.json')
-      Strategies::Loader.load_from_file!(strategies_json)
     end
 
     def test_register_and_get
@@ -128,7 +124,6 @@ module SuTakeoff
       isolated.register(Strategies::SolidVolume.new, default_for: :volume)
       isolated.register(Strategies::SolidCount.new, default_for: :count)
       isolated.register(Strategies::Skip.new, default_for: :skip)
-      isolated.register(Strategies::InstanceCount.new)
       isolated.register(Strategies::FaceLinear.new)
 
       # 材料映射已移除：用 layer_rules 触发 :area 决议，验证注入的 Registry

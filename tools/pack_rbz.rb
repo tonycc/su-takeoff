@@ -60,8 +60,6 @@ def build_rbz
   FileUtils.mkdir_p(data_target)
   write_release_api_config(data_target)
   puts "  + su-takeoff/data/api_config.json (production)"
-  FileUtils.cp(File.join(PROJECT_DIR, 'data', 'strategies.json'), File.join(data_target, 'strategies.json'))
-  puts "  + su-takeoff/data/strategies.json"
 
   # 4. 用系统 zip 打包
   rbz_path = File.join(PROJECT_DIR, "#{PACKAGE_NAME}.rbz")
