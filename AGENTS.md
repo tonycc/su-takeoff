@@ -109,7 +109,7 @@ v1.1.0 新增。实现登录认证、项目绑定、算量 Payload 构建与推�
 - ✅ 阶段 3：Payload Builder（QuantityPayloadBuilder；原材料标签方案已废弃，改为组件级产品关联 + 统一产品库 ID）
 - ✅ 阶段 4：推送和失败恢复（SyncService / Outbox / 推送 UI / 后台线程）
 - ⬜ 阶段 0：服务端契约确认（生产 URL / 错误结构 / component_type 枚举 / payload 限制等 10 项待确认）
-- ⬜ 阶段 5：联调与发布（测试租户验证 / 多租户 / 幂等 / 大模型 413 / Windows 凭据管理器实机验证）
+- ✅ 阶段 5：联调与发布（测试租户验证 / 多租户 / 幂等 / 大模型推送 / Windows 与 macOS 凭据恢复实机验证 / v1.2.1 发布）
 
 ### 前端（HtmlDialog 内运行，全局命名空间）
 
