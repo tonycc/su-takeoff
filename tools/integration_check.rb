@@ -122,7 +122,7 @@ PLUGIN_VERSION = File.read(File.join(ROOT, 'VERSION'), encoding: 'UTF-8').strip
 
 # 与插件 Dialog#push_record_metadata 同形的同步记录元数据，用于验证服务端接受这些字段。
 def sample_record_metadata
-  { su_plugin_version: "su-takeoff/#{PLUGIN_VERSION}", design_name: '联调测试模型', file_size_kb: 1 }
+  { su_plugin_version: "su-takeoff/#{PLUGIN_VERSION}", file_size_kb: 1 }
 end
 
 def build_payload(items)
