@@ -962,16 +962,14 @@ module SuTakeoff
     end
 
     # 同步记录元数据：仅供平台同步记录展示与排查，不参与幂等。
-    # 文件大小取磁盘上已保存的 SKP（未保存的修改不计入）；未保存的新模型不发送名称和大小，
-    # 服务端会回退为项目名称。
+    # 不发送 design_name：平台同步记录以它作为记录名称，而模型文件名常是「(1)」「副本」
+    # 之类无意义的名称；不发送时服务端回退显示项目名称。
+    # 文件大小取磁盘上已保存的 SKP（未保存的修改不计入），未保存的新模型不发送。
     def push_record_metadata(model)
       metadata = { su_plugin_version: "su-takeoff/#{SuTakeoff::VERSION}" }
       return metadata unless model
 
       path = model.path.to_s
-      title = model.title.to_s.strip
-      title = File.basename(path, '.*') if title.empty? && !path.empty?
-      metadata[:design_name] = title unless title.empty?
       if !path.empty? && File.file?(path)
         metadata[:file_size_kb] = (File.size(path) / 1024.0).ceil
       end

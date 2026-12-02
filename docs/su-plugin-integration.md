@@ -731,7 +731,7 @@ su-<project_code>-<model_guid>-<source_version>
 - `idempotency_key = su-v2-<model_key>-<payload_hash[0,16]>`；`source_version = sha256:<payload_hash[0,16]>`（23 字符，服务端列上限 64）。
 - `payload_hash` 基于规范化业务内容（project / model_key / components / `model_version_no` / `update_content`）计算；版本号或更新内容变化即生成新 key。
 - 不发送 `designer_account`：服务端按登录会话自动记录同步设计师账号。
-- 同步记录元数据：发送 `su_plugin_version`（`su-takeoff/<VERSION>`）、`design_name`（模型标题，未保存的新模型不发送）、`file_size_kb`（磁盘上已保存 SKP 的大小，向上取整）；不发送 `design_id`、`checksum`、`extras`。这些字段只用于平台展示，**不参与 `payload_hash` 和幂等键**。
+- 同步记录元数据：发送 `su_plugin_version`（`su-takeoff/<VERSION>`）、`file_size_kb`（磁盘上已保存 SKP 的大小，向上取整；未保存的新模型不发送）；不发送 `design_name`（平台同步记录以它作为记录名称，模型文件名常无意义，不发送时服务端回退显示项目名称）、`design_id`、`checksum`、`extras`。这些字段只用于平台展示，**不参与 `payload_hash` 和幂等键**。
 - 组件数据复用「按组件」页面最终行，只发送确认推送时页面可见的树节点（四个数量列都为 `-` 的节点也发送，`parts` 为空数组），不发送 `faces[]` 明细。
 - 页面面积、长度、体积、件数分别转换为 `parts[]` 的 `面积/m2`、`长度/m`、`体积/m3`、`件数/个`；不发送 `material_tag`（服务端已改为可选）。
 - 组件行有算量标签时，通过 `quantity_tag` 原样传递（复合标签作为整体）；组件关联了产品时发送 `project_product_id`，值为统一产品库的产品 ID（`product_id`）：平台已统一产品库，服务端只校验产品存在、启用且未过有效期，换绑项目不影响已选产品；过期产品不会出现在产品库列表中，推送时返回 `422 INVALID_PROJECT_PRODUCT`，插件提示重新选择。
