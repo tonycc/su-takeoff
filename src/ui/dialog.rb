@@ -961,6 +961,26 @@ module SuTakeoff
       Api::ProjectProductNormalizer.normalize(result, base_url: api_config['base_url'])
     end
 
+    # 同步记录元数据：仅供平台同步记录展示与排查，不参与幂等。
+    # 文件大小取磁盘上已保存的 SKP（未保存的修改不计入）；未保存的新模型不发送名称和大小，
+    # 服务端会回退为项目名称。
+    def push_record_metadata(model)
+      metadata = { su_plugin_version: "su-takeoff/#{SuTakeoff::VERSION}" }
+      return metadata unless model
+
+      path = model.path.to_s
+      title = model.title.to_s.strip
+      title = File.basename(path, '.*') if title.empty? && !path.empty?
+      metadata[:design_name] = title unless title.empty?
+      if !path.empty? && File.file?(path)
+        metadata[:file_size_kb] = (File.size(path) / 1024.0).ceil
+      end
+      metadata
+    rescue StandardError => e
+      puts "[SuTakeoff] cloud_push: record metadata unavailable #{e.class}"
+      { su_plugin_version: "su-takeoff/#{SuTakeoff::VERSION}" }
+    end
+
     def save_project_binding(json)
       return unless require_login!
       return send_cloud_error_message('推送进行中，请稍后再绑定项目') if @cloud_busy
@@ -1036,7 +1056,8 @@ module SuTakeoff
         hierarchy: @last_scan[:hierarchy],
         model_version_no: push_metadata[:model_version_no],
         update_content: push_metadata[:update_content],
-        visible_component_paths: push_metadata[:visible_component_paths]
+        visible_component_paths: push_metadata[:visible_component_paths],
+        record_metadata: push_record_metadata(Sketchup.active_model)
       ).build
 
       unless build.issues.empty?

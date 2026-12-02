@@ -17,7 +17,8 @@ module SuTakeoff
       end
 
       def initialize(items:, openings:, policy:, binding:, component_sku: nil, hierarchy: nil,
-                     model_version_no: nil, update_content: nil, visible_component_paths: nil)
+                     model_version_no: nil, update_content: nil, visible_component_paths: nil,
+                     record_metadata: nil)
         @items = items
         @openings = openings || []
         @policy = policy
@@ -28,6 +29,9 @@ module SuTakeoff
         # 否则用户修改版本号/更新内容后仍会命中旧的幂等键。
         @model_version_no = model_version_no.to_s.strip
         @update_content = update_content.to_s.strip
+        # 同步记录元数据（插件版本、设计名称、文件大小等）只用于平台展示与排查，
+        # 不参与 payload_hash，避免仅文件大小或插件版本变化就生成新的幂等键。
+        @record_metadata = normalize_record_metadata(record_metadata)
         # 按组件页面确认推送时传入当前可见的树节点路径。
         # nil 表示兼容旧调用，数组（包括空数组）表示严格按页面可见节点筛选。
         @visible_component_path_keys = normalize_visible_component_paths(visible_component_paths)
@@ -61,7 +65,7 @@ module SuTakeoff
           # 取 hash 前 16 位（与 idempotency_key 截断一致），内容派生且稳定，共 23 字符。
           source_version: "sha256:#{payload_hash[0, 16]}",
           components: components
-        }.merge(push_metadata)
+        }.merge(push_metadata).merge(@record_metadata)
 
         BuildResult.new(payload: payload, payload_hash: payload_hash, issues: issues)
       end
@@ -79,6 +83,31 @@ module SuTakeoff
         metadata = {}
         metadata[:model_version_no] = @model_version_no unless @model_version_no.empty?
         metadata[:update_content] = @update_content unless @update_content.empty?
+        metadata
+      end
+
+      unless const_defined?(:RECORD_TEXT_LIMITS) # 开发模式重新加载时避免常量重复定义告警
+        RECORD_TEXT_LIMITS = {
+          su_plugin_version: 64,
+          design_id: 128,
+          design_name: 256,
+          checksum: 256
+        }.freeze
+      end
+
+      # 按服务端契约（SuQuantityPayload）的长度限制整理；空值不发送，非法值丢弃。
+      def normalize_record_metadata(raw)
+        return {} unless raw.is_a?(Hash)
+
+        data = raw.each_with_object({}) { |(key, value), out| out[key.to_sym] = value }
+        metadata = {}
+        RECORD_TEXT_LIMITS.each do |key, limit|
+          text = data[key].to_s.strip
+          metadata[key] = text[0, limit] unless text.empty?
+        end
+        size = data[:file_size_kb]
+        metadata[:file_size_kb] = size if size.is_a?(Integer) && size >= 0
+        metadata[:extras] = data[:extras] if data[:extras].is_a?(Hash) && !data[:extras].empty?
         metadata
       end
 
