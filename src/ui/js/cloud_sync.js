@@ -33,7 +33,7 @@ function cloudSyncMessage(error) {
     return '算量数据格式不符合接口要求，请检查项目编号、组件名称和计量单位';
   }
   if (code === 'INVALID_PROJECT_PRODUCT') {
-    return '组件关联的产品已不存在或已停用，请在产品信息列重新选择';
+    return '组件关联的产品已不存在、已停用或已过有效期，请在产品信息列重新选择';
   }
   if (code === 'INVALID_QUANTITY_PAYLOAD') {
     return '算量数据不符合接口要求，请检查项目绑定和算量结果';
