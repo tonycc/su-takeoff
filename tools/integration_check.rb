@@ -70,7 +70,7 @@ PASS = ENV['SU_PASS']
 TENANT = ENV['SU_TENANT_ID']
 PROJECT_CODE = ENV['SU_PROJECT_CODE'] || 'ITG-TEST-001'
 PROJECT_NAME = ENV['SU_PROJECT_NAME'] || '联调测试项目'
-BIG = (ENV['SU_BIG'] || 20_000).to_i
+BIG = (ENV['SU_BIG'] || 2_000).to_i
 DRY_RUN = ENV['SU_DRY_RUN'] == '1'
 QUERY_ONLY = ENV['SU_QUERY_ONLY'] == '1'
 
@@ -294,8 +294,11 @@ second = service.push_built(build)
 if second.success?
   same_sheet = first.response && second.response &&
                first.response['sheet_id'] == second.response['sheet_id']
+  dedup_ok = second.response && second.response['deduplicated'] == true
   record('二次推送成功（服务端受理相同 idempotency_key）', true,
-         "sheet_id 一致=#{same_sheet} resp=#{second.response.inspect[0, 160]}")
+         "sheet_id 一致=#{same_sheet} deduplicated=#{second.response && second.response['deduplicated'].inspect} resp=#{second.response.inspect[0, 160]}")
+  record('二次推送返回 deduplicated=true', dedup_ok,
+         "deduplicated=#{second.response && second.response['deduplicated'].inspect}")
 else
   record('二次推送成功（服务端受理相同 idempotency_key）', false,
          "code=#{second.error&.code} #{second.error&.message}")

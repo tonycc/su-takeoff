@@ -627,6 +627,153 @@ class TestQuantityPayloadBuilder < Minitest::Test
     refute result.payload.key?(:extras)
   end
 
+  def test_display_rows_emit_parent_code_strategy_and_confidence
+    hierarchy = {
+      entity_id: 0,
+      name: '模型',
+      kind: 'model',
+      depth: 0,
+      hidden: false,
+      component_path_ids: [],
+      children: [
+        {
+          entity_id: 10,
+          name: '客厅',
+          definition_name: '客厅',
+          kind: 'group',
+          depth: 1,
+          hidden: false,
+          component_path_ids: [10],
+          component_path_persistent_ids: [100],
+          children: [
+            {
+              entity_id: 11,
+              name: '墙面',
+              definition_name: '墙面',
+              kind: 'group',
+              depth: 2,
+              hidden: false,
+              tag: '面积',
+              component_path_ids: [10, 11],
+              component_path_persistent_ids: [100, 101],
+              children: []
+            },
+            {
+              entity_id: 12,
+              name: '窄条收边',
+              definition_name: '窄条收边',
+              kind: 'group',
+              depth: 2,
+              hidden: false,
+              component_path_ids: [10, 12],
+              component_path_persistent_ids: [100, 102],
+              children: []
+            }
+          ]
+        }
+      ]
+    }
+    items = [
+      SuTakeoff::ScanItem.face(
+        face_id: 1, face_persistent_id: 1001, su_material: '乳胶漆',
+        area: 20.0, normal: [0, 1, 0], width: 5.0, height: 4.0,
+        layer_name: 'Layer0', tag: '面积', tags: { 'method' => 'area' },
+        component_path: ['客厅', '墙面'], component_path_ids: [10, 11],
+        component_path_persistent_ids: [100, 101]
+      ),
+      SuTakeoff::ScanItem.face(
+        face_id: 2, face_persistent_id: 1002, su_material: '金属条',
+        area: 0.2, normal: [0, 1, 0], width: 0.05, height: 4.0,
+        layer_name: 'Layer0',
+        component_path: ['客厅', '窄条收边'], component_path_ids: [10, 12],
+        component_path_persistent_ids: [100, 102]
+      )
+    ]
+    policy = SuTakeoff::TakeoffPolicy.new(
+      tag_defs: { '面积' => 'area' },
+      heuristics_enabled: true
+    )
+
+    result = SuTakeoff::Api::QuantityPayloadBuilder.new(
+      items: items,
+      openings: [],
+      policy: policy,
+      binding: @binding,
+      hierarchy: hierarchy,
+      visible_component_paths: [[10], [10, 11], [10, 12]]
+    ).build
+
+    by_name = result.payload[:components].each_with_object({}) { |c, m| m[c[:name]] = c }
+    room = by_name['客厅']
+    wall = by_name['墙面']
+    trim = by_name['窄条收边']
+
+    assert_nil room[:parent_code]
+    assert_equal room[:code], wall[:parent_code]
+    assert_equal room[:code], trim[:parent_code]
+    assert_equal 'face_area', wall[:strategy]
+    assert_equal 1.0, wall[:confidence]
+    assert_equal 'face_linear', trim[:strategy]
+    assert_equal 0.6, trim[:confidence]
+    assert_equal 0.6, room[:confidence]
+  end
+
+  def test_parent_code_omitted_when_parent_not_in_visible_payload
+    hierarchy = {
+      entity_id: 0,
+      name: '模型',
+      kind: 'model',
+      depth: 0,
+      hidden: false,
+      component_path_ids: [],
+      children: [
+        {
+          entity_id: 10,
+          name: '客厅',
+          kind: 'group',
+          depth: 1,
+          hidden: false,
+          component_path_ids: [10],
+          component_path_persistent_ids: [100],
+          children: [
+            {
+              entity_id: 11,
+              name: '墙面',
+              kind: 'group',
+              depth: 2,
+              hidden: false,
+              component_path_ids: [10, 11],
+              component_path_persistent_ids: [100, 101],
+              children: []
+            }
+          ]
+        }
+      ]
+    }
+    items = [
+      SuTakeoff::ScanItem.face(
+        face_id: 1, face_persistent_id: 1001, su_material: '乳胶漆',
+        area: 20.0, normal: [0, 1, 0], width: 5.0, height: 4.0,
+        layer_name: 'Layer0',
+        component_path: ['客厅', '墙面'], component_path_ids: [10, 11],
+        component_path_persistent_ids: [100, 101]
+      )
+    ]
+
+    result = SuTakeoff::Api::QuantityPayloadBuilder.new(
+      items: items,
+      openings: [],
+      policy: SuTakeoff::TakeoffPolicy.new,
+      binding: @binding,
+      hierarchy: hierarchy,
+      visible_component_paths: [[10, 11]]
+    ).build
+
+    wall = result.payload[:components].first
+    assert_equal '墙面', wall[:name]
+    refute wall.key?(:parent_code), '父组件不在本次推送列表时不得发送孤立 parent_code'
+  end
+
   private
 
   def item_for_metadata_test

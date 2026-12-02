@@ -17,7 +17,8 @@ module SuTakeoff
       IDENTITY_ME_PATH = '/api/v1/identity/me'
       QUANTITIES_PATH = '/api/v1/su/quantities'
       MATERIALS_PATH = '/api/v1/su/materials'
-      PROJECTS_PATH = '/api/v1/supply/projects'
+      PROJECTS_PATH = '/api/v1/su/projects'
+      SUPPLY_PROJECTS_PATH = '/api/v1/supply/projects'
 
       DEFAULT_OPEN_TIMEOUT = 10
       DEFAULT_READ_TIMEOUT = 30
@@ -82,15 +83,20 @@ module SuTakeoff
         get(PROJECTS_PATH, access_token: access_token, params: { 'keyword' => keyword })
       end
 
+      def project(access_token:, project_id:)
+        get("#{PROJECTS_PATH}/#{checked_project_id(project_id)}", access_token: access_token)
+      end
+
       def project_products(access_token:, project_id:, keyword: nil, page: 1, page_size: 100)
         get("#{PROJECTS_PATH}/#{checked_project_id(project_id)}/products",
             access_token: access_token,
             params: { 'keyword' => keyword, 'page' => page, 'page_size' => page_size })
       end
 
-      # 产品库筛选项：一级/二级目录（category_groups）、品牌、标签。
+      # 兼容旧调用：管理端产品库筛选项接口。插件已改用 /api/v1/su/projects/{id}/products
+      # 返回的 category_id / category_parent_name 本地构建目录树，不再依赖此管理端接口。
       def project_product_filter_options(access_token:, project_id:)
-        get("#{PROJECTS_PATH}/#{checked_project_id(project_id)}/products/filter-options",
+        get("#{SUPPLY_PROJECTS_PATH}/#{checked_project_id(project_id)}/products/filter-options",
             access_token: access_token)
       end
 

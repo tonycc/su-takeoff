@@ -801,12 +801,12 @@ sequenceDiagram
 2. ~~`/identity/me` 响应字段以及 subject 是否与登录响应完全一致。~~ → **已确认**：生产测试账号 `/identity/me` 顶层返回 `client_id=su-plugin`、`permissions` 含 `quantity:ingest`。
 3. ~~错误响应是否统一包含 `code`、`message` 和 `details`。~~ → **已确认**：FastAPI 信封 `{"detail": {"code", "message"}}`；422 校验为 `{"detail": [{type, loc, msg}]}` 数组。已在 `ApiClient#unwrap_detail` 适配。
 4. ~~`component_type` 是否允许 `component_instance`、`group`、`model_root`。~~ → **已确认**：自由字符串，无固定枚举限制。
-5. 各编码字段的最大长度、字符集和唯一性范围。→ **待联调**。
+5. ~~各编码字段的最大长度、字符集和唯一性范围。~~ → **已确认**：`project.code` / `source_version` ≤ 64，`idempotency_key` / `model_key` / `component.code` / `parent_code` / `face.code` / `part.code` ≤ 128；不含首尾空白与 ASCII 控制字符，同一模型内各自唯一。
 6. ~~`material_tag` 是自由字符串、平台材料编码还是预置枚举。~~ → **已确认**：自由字符串（契约文档 §4.5/4.6）。
 7. ~~Part 的面积和体积单位格式。~~ → **已确认**：纯 ASCII（`m2`/`m3`/`m`/`套`/`件`），非 Unicode 上标。
-8. 单次推送限制以及是否支持拆分上传。→ **待联调**。
-9. 幂等命中时是否可以返回明确标志。→ **待联调**。
-10. 是否需要在后续协议中增加父组件编码、插件版本、SU 版本、算量策略和置信度。→ **部分完成**：服务端已增加 `su_plugin_version` / `design_id` / `design_name` / `file_size_kb` / `checksum` / `extras`（同步记录元数据，插件已发送插件版本、文件大小，不参与幂等；不发送设计名称，平台回退显示项目名称）；父组件编码、算量策略、置信度仍待沟通。
+8. ~~单次推送限制以及是否支持拆分上传。~~ → **已确认**：暂不支持拆分上传；单次上限 5000 组件、单组件 5000 面 / 5000 部品、总条目 50000。
+9. ~~幂等命中时是否可以返回明确标志。~~ → **已确认**：返回 `"deduplicated": true/false`（插件前端已按此区分展示提示，命中去重时服务端同步合并更新非空展示元数据）。
+10. ~~是否需要在后续协议中增加父组件编码、插件版本、SU 版本、算量策略和置信度。~~ → **已确认并完成对接**：服务端与插件均已支持 `su_plugin_version` / `file_size_kb` 及组件级 `parent_code` / `strategy` / `confidence`（显式 `1.0` / 启发 `0.6`）。
 
 ## 15. 设计决策记录
 

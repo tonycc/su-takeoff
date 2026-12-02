@@ -101,7 +101,9 @@ module SuTakeoff
           floor: display[:floor].to_f,
           wall: display[:wall].to_f,
           ceiling: display[:ceiling].to_f,
-          materials: display[:materials].keys
+          materials: display[:materials].keys,
+          strategies: display[:strategies],
+          confidence: component_confidence(display)
         }
 
         Array(node_value(node, :children)).each { |child| walk.call(child, path_ids) }
@@ -157,8 +159,18 @@ module SuTakeoff
         floor: 0.0,
         wall: 0.0,
         ceiling: 0.0,
-        materials: {}
+        materials: {},
+        strategies: [],
+        has_heuristic: false,
+        has_explicit: false
       }
+    end
+
+    def component_confidence(stats)
+      return 'heuristic' if stats[:has_heuristic]
+      return 'explicit' if stats[:has_explicit]
+
+      nil
     end
 
     def numeric_value(value)
@@ -166,6 +178,16 @@ module SuTakeoff
     end
 
     def add_usage_to_component_stats!(stats, usage)
+      Array(usage[:strategies]).each do |strategy|
+        name = strategy.to_s.strip
+        stats[:strategies] << name unless name.empty? || stats[:strategies].include?(name)
+      end
+      if usage[:confidence].to_s == 'heuristic'
+        stats[:has_heuristic] = true
+      else
+        stats[:has_explicit] = true
+      end
+
       if usage[:is_instance]
         count = numeric_value(usage[:qty_count])
         count = numeric_value(usage[:qty]) if count.zero?
@@ -201,6 +223,11 @@ module SuTakeoff
         target[key] += source[key].to_f
       end
       source[:materials].each_key { |material| target[:materials][material] = true }
+      Array(source[:strategies]).each do |strategy|
+        target[:strategies] << strategy unless target[:strategies].include?(strategy)
+      end
+      target[:has_heuristic] ||= !!source[:has_heuristic]
+      target[:has_explicit] ||= !!source[:has_explicit]
       target
     end
 

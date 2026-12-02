@@ -1648,36 +1648,66 @@ function skuProductKey(item) {
   return String(item.product_id || item.project_product_id || item.sku_id || '');
 }
 
-// 目录筛选：一级目录取服务端 category_groups（含二级目录名单），缺失时按产品类目兜底为单级；
-// 标签取服务端标签名单与产品标签的并集。计数均按当前产品库实时统计。
+// 目录筛选：优先根据产品自身携带的 category_parent_name + category_id / category_name
+// 构建一级/二级目录树，准确区分不同一级目录下的同名二级目录；无上级目录字段时兼容旧 filters.category_groups。
 function setSkuCatalogItems(items, filters) {
+  var hasHierarchyFields = false;
+  var groupMap = {};
   var categoryCounts = {};
   var tagCounts = {};
   items.forEach(function(item) {
+    var parentName = String(item.category_parent_name || '').trim();
+    var categoryName = String(item.category_name || '').trim();
+    var categoryId = String(item.category_id || '').trim();
+    if (parentName || categoryId) hasHierarchyFields = true;
+
+    item.__groupName = parentName || categoryName;
+    item.__catName = categoryName;
+    item.__catKey = categoryId
+      ? ('id:' + categoryId)
+      : (item.__groupName && categoryName ? ('path:' + item.__groupName + '/' + categoryName) : '');
     item.__code = skuDisplayCode(item).toLowerCase();
     item.__name = String(item.name || '').toLowerCase();
     item.__text = [skuDisplayCode(item), item.catalog_code, item.name, item.spec, item.unit,
-      (item.brand && item.brand.name), item.category_name, (item.tag_names || []).join(' ')]
+      (item.brand && item.brand.name), parentName, categoryName, (item.tag_names || []).join(' ')]
       .join(' ').toLowerCase();
-    var category = String(item.category_name || '').trim();
-    if (category) categoryCounts[category] = (categoryCounts[category] || 0) + 1;
+
+    if (categoryName) {
+      categoryCounts[categoryName] = (categoryCounts[categoryName] || 0) + 1;
+      var groupName = item.__groupName;
+      if (!groupMap[groupName]) groupMap[groupName] = { name: groupName, childrenMap: {}, count: 0 };
+      groupMap[groupName].count += 1;
+      if (!groupMap[groupName].childrenMap[item.__catKey]) {
+        groupMap[groupName].childrenMap[item.__catKey] = { key: item.__catKey, name: categoryName, count: 0 };
+      }
+      groupMap[groupName].childrenMap[item.__catKey].count += 1;
+    }
     (item.tag_names || []).forEach(function(tag) { tagCounts[tag] = (tagCounts[tag] || 0) + 1; });
   });
 
+  var groups = [];
   var serverGroups = (filters && Array.isArray(filters.category_groups)) ? filters.category_groups : [];
-  var grouped = {};
-  var groups = serverGroups.map(function(group) {
-    var children = (group.children || []).map(function(name) {
-      grouped[name] = true;
-      return { name: name, count: categoryCounts[name] || 0 };
-    }).filter(function(child) { return child.count > 0; });
-    return { name: group.name, children: children,
-      count: children.reduce(function(sum, child) { return sum + child.count; }, 0) };
-  }).filter(function(group) { return group.count > 0; });
-  // 服务端分组里没有的类目（或筛选项获取失败）单独成组，保证每个产品都能被筛到。
-  Object.keys(categoryCounts).forEach(function(name) {
-    if (!grouped[name]) groups.push({ name: name, children: [{ name: name, count: categoryCounts[name] }], count: categoryCounts[name] });
-  });
+  if (hasHierarchyFields || serverGroups.length === 0) {
+    groups = Object.keys(groupMap).map(function(name) {
+      var entry = groupMap[name];
+      var children = Object.keys(entry.childrenMap).map(function(k) { return entry.childrenMap[k]; })
+        .sort(function(a, b) { return a.name.localeCompare(b.name, 'zh-CN'); });
+      return { name: entry.name, children: children, count: entry.count };
+    });
+  } else {
+    var grouped = {};
+    groups = serverGroups.map(function(group) {
+      var children = (group.children || []).map(function(name) {
+        grouped[name] = true;
+        return { key: name, name: name, count: categoryCounts[name] || 0 };
+      }).filter(function(child) { return child.count > 0; });
+      return { name: group.name, children: children,
+        count: children.reduce(function(sum, child) { return sum + child.count; }, 0) };
+    }).filter(function(group) { return group.count > 0; });
+    Object.keys(categoryCounts).forEach(function(name) {
+      if (!grouped[name]) groups.push({ name: name, children: [{ key: name, name: name, count: categoryCounts[name] }], count: categoryCounts[name] });
+    });
+  }
   groups.sort(function(a, b) { return a.name.localeCompare(b.name, 'zh-CN'); });
 
   var tagNames = {};
@@ -1774,14 +1804,19 @@ function skuGroupOf(name) {
   return (window._skuCatalog.groups || []).find(function(group) { return group.name === name; }) || null;
 }
 
-// filter = { group: 一级目录, category: 二级目录, tag: 标签 }，三者同时生效。
+// filter = { group: 一级目录, category: 二级目录唯一键(category_id 或 路径键), tag: 标签 }，三者同时生效。
 function skuMatchesFilter(item, filter) {
-  var category = String(item.category_name || '').trim();
+  var category = item.__catName || String(item.category_name || '').trim();
   if (filter.category) {
-    if (category !== filter.category) return false;
+    var key = item.__catKey || category;
+    if (key !== filter.category && category !== filter.category) return false;
   } else if (filter.group) {
-    var group = skuGroupOf(filter.group);
-    if (!group || !group.children.some(function(child) { return child.name === category; })) return false;
+    if (item.__groupName) {
+      if (item.__groupName !== filter.group) return false;
+    } else {
+      var group = skuGroupOf(filter.group);
+      if (!group || !group.children.some(function(child) { return child.name === category; })) return false;
+    }
   }
   if (filter.tag && (item.tag_names || []).indexOf(filter.tag) < 0) return false;
   return true;
@@ -1896,7 +1931,7 @@ function bindSkuAutocomplete(tr, onSelect, hintKeys) {
     select.appendChild(all);
     options.forEach(function(opt) {
       var option = document.createElement('option');
-      option.value = opt.name;
+      option.value = opt.key || opt.name;
       option.textContent = opt.name + '（' + opt.count + '）';
       select.appendChild(option);
     });
