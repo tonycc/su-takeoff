@@ -221,10 +221,24 @@ class TestApiClient < Minitest::Test
 
     assert_equal 'project-1', result.first['id']
     call = transport.calls.first
-    assert_equal '/api/v1/supply/projects', call[:uri].path
+    assert_equal '/api/v1/su/projects', call[:uri].path
     assert_equal 'Bearer tok', call[:request]['Authorization']
     query = URI.decode_www_form(call[:uri].query).to_h
     assert_equal 'XM-001', query['keyword']
+  end
+
+  def test_project_detail_uses_su_project_path
+    transport = Transport.new(FakeResponse.new(
+      '200', '{"id":"project-1","code":"XM-001","name":"样板房"}'
+    ))
+    client = SuTakeoff::Api::ApiClient.new(base_url: 'https://api.example.com', transport: transport)
+
+    result = client.project(access_token: 'tok', project_id: 'project-1')
+
+    assert_equal 'XM-001', result['code']
+    call = transport.calls.first
+    assert_equal '/api/v1/su/projects/project-1', call[:uri].path
+    assert_equal 'Bearer tok', call[:request]['Authorization']
   end
 
   def test_project_products_uses_project_library_path
@@ -237,7 +251,7 @@ class TestApiClient < Minitest::Test
 
     assert_equal 'project-product-1', result.first['id']
     call = transport.calls.first
-    assert_equal '/api/v1/supply/projects/project-1/products', call[:uri].path
+    assert_equal '/api/v1/su/projects/project-1/products', call[:uri].path
     assert_equal 'Bearer tok', call[:request]['Authorization']
     query = URI.decode_www_form(call[:uri].query).to_h
     assert_equal '橡木', query['keyword']

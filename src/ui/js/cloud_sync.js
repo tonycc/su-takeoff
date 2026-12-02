@@ -338,8 +338,17 @@ function renderSyncResult(result) {
       '<br>更新内容：' + esc(result.update_content || '-') + '</p>';
   }
   if (result.success) {
-    html += '<p style="color:#a6e3a1;margin:0 0 6px">推送成功</p>';
     var response = result.response || {};
+    var title = '推送成功';
+    if (response.deduplicated === true) {
+      title = '推送成功（内容未变化，已复用已有模型版本）';
+    } else if (response.deduplicated === false) {
+      title = '推送成功（已创建新模型版本）';
+    }
+    html += '<p style="color:#a6e3a1;margin:0 0 6px">' + esc(title) + '</p>';
+    if (response.deduplicated === true) {
+      html += '<p class="cloud-hint">本次算量内容与历史版本一致，未重复创建版本；同步记录元数据已更新。</p>';
+    }
     html += '<p class="cloud-hint">sheet_id：' + esc(response.sheet_id || '-') + '<br>model_version_id：' + esc(response.model_version_id || '-') + '</p>';
   } else if (result.issues && result.issues.length) {
     html += '<p style="color:#f38ba8;margin:0 0 6px">推送前校验未通过</p>';

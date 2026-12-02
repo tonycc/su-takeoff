@@ -1,4 +1,4 @@
-> 本文件同步自 wangjia-sh 仓库 `docs/development/api-integration/su-plugin-integration.md`（51fa619d 2026-12-01），生产域名已替换为 `https://gzzyai.com`。文末「附录 A」为本插件的实现说明，非服务端契约。
+> 本文件同步自 wangjia-sh 仓库 `docs/development/api-integration/su-plugin-integration.md`（719329c6 2026-12-02），生产域名已替换为 `https://gzzyai.com`。文末「附录 A」为本插件的实现说明，非服务端契约。
 
 # SU 算量插件api-integration文档
 
@@ -21,6 +21,7 @@ https://gzzyai.com
 ```text
 https://gzzyai.com/api/v1/auth/login
 https://gzzyai.com/api/v1/auth/refresh
+https://gzzyai.com/api/v1/su/projects
 https://gzzyai.com/api/v1/su/materials
 https://gzzyai.com/api/v1/su/quantities
 ```
@@ -59,6 +60,7 @@ client_id = su-plugin
   - 分公司项目运营仅可推送本组织及下级组织项目；
   - 设计供应商账号仅可推送已关联到本设计供应商的项目。是否属于设计供应商以账号是否绑定到设计供应商为准，不依赖角色编码：只配自定义角色（如「设计师」）的绑定账号同样受限；绑定的账号或设计供应商停用后不可推送任何项目；
   - 未绑定设计供应商的 `design-supplier` 角色账号不可推送任何项目；
+  - 未绑定设计供应商、且未归属总公司或有效组织的非管理员自定义角色账号，同样默认无可见项目范围，查询项目返回空列表、推送返回 `403 PROJECT_SCOPE_DENIED`；
   - 越权推送会返回 `403 PROJECT_SCOPE_DENIED`。
 
 如果用户能登录但推送返回 `403 PERMISSION_DENIED`，通常说明该用户所在租户角色没有绑定 `quantity:ingest`。
@@ -87,6 +89,9 @@ SU 插件项目按接入优先级分为以下接口：
 | 建议 | `POST` | `/api/v1/auth/refresh` | access token 过期后续期 | 是 |
 | 建议 | `POST` | `/api/v1/auth/logout` | 插件主动退出登录 | 是 |
 | 建议 | `GET` | `/api/v1/identity/me` | 登录后检查当前账号、租户和权限 | 是 |
+| 建议 | `GET` | `/api/v1/su/projects` | 查询当前账号可见的项目列表 | 是 |
+| 建议 | `GET` | `/api/v1/su/projects/{project_id}` | 查询单个项目详情 | 按插件 UI 需要 |
+| 建议 | `GET` | `/api/v1/su/projects/{project_id}/products` | 查询项目可选产品列表（含 `category_id` 与上级目录名） | 是 |
 | 建议 | `GET` | `/api/v1/su/materials` | 查询供应链产品/SKU 信息、产品编码和 SKU 编码 | 是 |
 | 可选 | `GET` | `/api/v1/identity/me/sessions` | 查看当前用户所有会话，辅助排查多端登录 | 按插件 UI 需要 |
 | 可选 | `POST` | `/api/v1/su/quantities/failures/{failure_id}/retry` | 使用平台侧失败记录 ID 重放失败推送 | 通常不作为首期必接 |
@@ -259,9 +264,13 @@ Content-Type: application/json
 ```json
 {
   "sheet_id": "quantity-sheet-id",
-  "model_version_id": "quantity-model-version-id"
+  "model_version_id": "quantity-model-version-id",
+  "deduplicated": false
 }
 ```
+
+- 首次创建新模型版本时返回 `"deduplicated": false`；
+- 命中已有 `idempotency_key` 幂等去重时返回 `"deduplicated": true`，且会合并更新同步记录中非空的展示元数据（`su_plugin_version`、`file_size_kb`、`design_id`、`design_name`、`checksum`、`extras`），但不修改算量主体数据。
 
 ### 4.2 失败记录重试接口
 
@@ -324,21 +333,26 @@ Authorization: Bearer <access_token>
 
 同步记录响应中的 `designer_account` 由后端根据本次 SU 插件登录账号自动保存和返回，不需要插件在 payload 中重复传递；历史记录没有该快照时返回空值。
 
-幂等规则：
+幂等与推送限制规则：
 
-- 同一租户下，`idempotency_key` 已存在时，后端返回已有 `sheet_id` 和 `model_version_id`，不会重复创建模型版本。
-- 新的 `idempotency_key` 会创建新的只读模型版本。
+- 同一租户下，`idempotency_key` 已存在时，后端返回已有 `sheet_id`、`model_version_id` 和 `"deduplicated": true`，不会重复创建模型版本，但会合并更新本次携带的非空展示元数据（如新版 `su_plugin_version`、`file_size_kb`）。
+- 新的 `idempotency_key` 会创建新的只读模型版本，返回 `"deduplicated": false`。
 - 同一 `project.code` 会复用已有算量单。
 - 如果模型版本号或更新内容发生变化，插件应将变化纳入业务内容摘要并生成新的 `source_version` 和 `idempotency_key`；否则后端会按幂等规则返回旧记录。
+- **单次推送上限与拆分策略**：暂不支持分片/拆分上传（模型版本需原子生效）。单次推送上限为：最多 `5000` 个组件、单组件最多 `5000` 个面 / `5000` 个部品、总条目（组件 + 面 + 部品）最多 `50000`；超出需由插件合并同类项或按模型拆分 `model_key`。
+- **编码字段长度与字符集**：`project.code` 与 `source_version` 最长 64 字符，`idempotency_key`、`model_key`、`component.code`、`parent_code`、`face.code`、`part.code` 最长 128 字符。所有编码字段不得包含首尾空白或 ASCII 控制字符（推荐使用字母、数字及 `-_.:/`），同一模型内 `component.code`、`face.code`、`part.code` 各自不可重复。
 
 ### 4.4 Component 结构
 
 ```json
 {
   "code": "cabinet-1",
+  "parent_code": "room-kitchen",
   "name": "橱柜",
   "component_type": "cabinet",
   "quantity_tag": "面积+个数",
+  "strategy": "face_area",
+  "confidence": 0.95,
   "project_product_id": "project-product-uuid",
   "faces": [],
   "parts": []
@@ -349,13 +363,16 @@ Authorization: Bearer <access_token>
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `code` | string | 是 | 组件稳定编码；同一次 payload 内不可重复 |
+| `code` | string | 是 | 组件稳定编码（最长 128 字符）；同一次 payload 内不可重复 |
+| `parent_code` | string | 否 | 父组件编码（最长 128 字符）；若传入，必须指向本次 payload 中存在的另一个组件 `code`，且不可自引用或形成环 |
 | `name` | string | 是 | 组件名称 |
 | `component_type` | string | 是 | 组件类型，例如 `cabinet`、`wall`、`floor` |
 | `quantity_tag` | string | 否 | 组件计量方式；同一组件只传一个标签，组合计量（例如 `面积+个数`）作为一个整体传递 |
+| `strategy` | string | 否 | 算量策略标识（最长 64 字符），如 `face_area`、`volume`、`count` |
+| `confidence` | decimal | 否 | 算量置信度，范围 `[0, 1]`，最多保留 4 位小数 |
 | `project_product_id` | string | 否 | 项目产品库中的项目产品 ID（`ProjectProduct.id`），也兼容直接传租户物料库的产品 ID（`product.id`）；未选择产品时不发送 |
-| `faces` | array | 否 | 面级明细，默认空数组 |
-| `parts` | array | 否 | 部品清单，默认空数组 |
+| `faces` | array | 否 | 面级明细，默认空数组，单组件上限 5000 |
+| `parts` | array | 否 | 部品清单，默认空数组，单组件上限 5000 |
 
 如果发送 `project_product_id`，后端会先按 `project.code` 对应项目的项目产品 ID 匹配；若未命中且该项目存在，会继续尝试按当前租户有效物料库产品 ID（`product.id`）解析并自动建立/复用项目产品关联。若均无法匹配或关联产品已删除/停用，返回 HTTP `422`，错误码为 `INVALID_PROJECT_PRODUCT`。
 
@@ -439,9 +456,29 @@ Authorization: Bearer <access_token>
 }
 ```
 
-## 5. 供应链产品查询
+## 5. 项目与供应链产品查询
 
-### 5.1 接口
+### 5.0 项目与项目产品查询（SU 插件专用接口）
+
+插件应优先使用以下专门面向 `su-plugin` 的只读接口（强校验 `client_id=su-plugin`、`project` 模块与 `project:read` 权限，并按账号数据范围过滤），不要直接依赖管理端 `/api/v1/supply/projects*` 路径：
+
+```http
+GET /api/v1/su/projects?keyword=
+GET /api/v1/su/projects/{project_id}
+GET /api/v1/su/projects/{project_id}/products?keyword=
+Authorization: Bearer <access_token>
+```
+
+其中 `GET /api/v1/su/projects/{project_id}/products` 返回的每条产品记录包含：
+
+- `category_id`：当前类目 ID（无类目时为 `null`）；
+- `category_parent_id`：上级目录 ID（一级目录或无类目时为 `null`）；
+- `category_parent_name`：上级目录名称（一级目录或无类目时为空字符串 `""`）；
+- `category_name`：当前目录名称。
+
+插件可结合 `category_id` 或 `category_parent_name + category_name` 准确区分不同一级目录下的同名二级目录。
+
+### 5.1 供应链产品查询接口
 
 ```http
 GET /api/v1/su/materials
@@ -726,30 +763,34 @@ su-<project_code>-<model_guid>-<source_version>
 - 请求体字段使用 `account`（服务端仍兼容旧字段 `username`，插件已不再发送）。
 - 不发送 `entry_role`；插件登录不受企业入口角色约束。
 
-### A.2 推送 payload
+### A.2 推送 payload 与响应
 
 - `idempotency_key = su-v2-<model_key>-<payload_hash[0,16]>`；`source_version = sha256:<payload_hash[0,16]>`（23 字符，服务端列上限 64）。
 - `payload_hash` 基于规范化业务内容（project / model_key / components / `model_version_no` / `update_content`）计算；版本号或更新内容变化即生成新 key。
 - 不发送 `designer_account`：服务端按登录会话自动记录同步设计师账号。
 - 同步记录元数据：发送 `su_plugin_version`（`su-takeoff/<VERSION>`）、`file_size_kb`（磁盘上已保存 SKP 的大小，向上取整；未保存的新模型不发送）；不发送 `design_name`（平台同步记录以它作为记录名称，模型文件名常无意义，不发送时服务端回退显示项目名称）、`design_id`、`checksum`、`extras`。这些字段只用于平台展示，**不参与 `payload_hash` 和幂等键**。
 - 组件数据复用「按组件」页面最终行，只发送确认推送时页面可见的树节点（四个数量列都为 `-` 的节点也发送，`parts` 为空数组），不发送 `faces[]` 明细。
+- 组件扩展字段：
+  - `parent_code`：指向本次可见推送集合中最近祖先组件的 `code`（确保严格存在于本次 payload 且无自引用/环）。
+  - `strategy`：组件主算量策略标识（如 `face_area`、`solid_linear`，多策略以 `+` 拼接，截断 ≤ 64 字符）。
+  - `confidence`：显式规则映射为 `1.0`，几何启发映射为 `0.6`。
 - 页面面积、长度、体积、件数分别转换为 `parts[]` 的 `面积/m2`、`长度/m`、`体积/m3`、`件数/个`；不发送 `material_tag`（服务端已改为可选）。
-- 组件行有算量标签时，通过 `quantity_tag` 原样传递（复合标签作为整体）；组件关联了产品时发送 `project_product_id`，值为统一产品库的产品 ID（`product_id`）：平台已统一产品库，服务端只校验产品存在、启用且未过有效期，换绑项目不影响已选产品；过期产品不会出现在产品库列表中，推送时返回 `422 INVALID_PROJECT_PRODUCT`，插件提示重新选择。
+- 组件行有算量标签时，通过 `quantity_tag` 原样传递（复合标签作为整体）；组件关联了产品时发送 `project_product_id`，值为统一产品库的产品 ID（`product_id`）。
+- 推送响应处理 `deduplicated`：`true` 时前端提示「内容未变化，已复用已有模型版本（同步记录元数据已更新）」；`false` 时提示「已创建新模型版本」。
 
 ### A.3 项目与产品库查询
 
-插件的项目绑定与产品选型使用以下管理端接口（正文 §1.4 未列为插件接口，服务端调整时需同步关注）：
+插件的项目绑定与产品选型已切换为正文 §5.0 定义的 SU 插件专用只读接口：
 
 | 方法 | 接口 | 用途 | 权限 |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/supply/projects` | 「我的项目」列表（绑定 / 换绑 / 解绑） | `project:read` + `project` 模块；按公司 / 设计供应商范围过滤 |
-| `GET` | `/api/v1/supply/projects/{project_id}/products` | 产品选择框的产品库 | 同上；平台已统一产品库，任意项目都返回全部启用产品，不分页（插件传的 `page`/`page_size` 被忽略） |
-| `GET` | `/api/v1/supply/projects/{project_id}/products/filter-options` | 一级/二级目录（`category_groups`）与标签筛选项 | 同上 |
+| `GET` | `/api/v1/su/projects` | 「我的项目」列表（绑定 / 换绑 / 解绑） | `client_id=su-plugin` + `project:read` + `project` 模块；按公司 / 设计供应商范围过滤 |
+| `GET` | `/api/v1/su/projects/{project_id}` | 单个项目详情 | 同上 |
+| `GET` | `/api/v1/su/projects/{project_id}/products` | 产品选择框的产品库（含 `category_id`、`category_parent_id`、`category_parent_name`） | 同上；平台已统一产品库，任意项目都返回全部启用产品 |
 
 实现要点：
 
 - 产品库在前端一次性缓存（按「账号 + 租户」区分），筛选、搜索、分页均在本地完成；超过 5 分钟后台刷新，失败后 30 秒内不自动重试。
-- 筛选项按租户缓存 30 分钟，过期时与产品列表并行请求；获取失败不影响产品列表，前端按产品类目兜底为单级分组。
+- 目录筛选直接由产品响应携带的 `category_parent_name` + `category_id`（缺失时退回 `category_parent_name/category_name`）本地构建，准确区分不同一级目录下的同名二级目录，不再调用管理端 `/api/v1/supply/projects/{id}/products/filter-options`。
 - 模型未绑定项目时，借用账号第一个可见项目查询产品库（推送只使用 `product_id`，与该项目无关）。
-- 产品数据只有类目名，没有类目 ID：不同一级目录下的同名二级目录无法区分，需服务端返回 `category_id` 或上级目录名后改为按 ID 匹配。
 - 查询场景的错误通过 `ErrorTranslator.query_message` 翻译（`PERMISSION_DENIED` / `PROJECT_SCOPE_DENIED` / `CATALOG_SCOPE_DENIED` / `MODULE_DISABLED` 等），不复用登录文案。

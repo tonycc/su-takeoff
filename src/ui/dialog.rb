@@ -848,38 +848,18 @@ module SuTakeoff
               )
             end
 
-            # 筛选项只用于目录/标签下拉，变化很少：按租户缓存，过期时与产品列表并行请求，
-            # 不额外增加加载等待；查询失败不影响产品列表，前端会按产品数据兜底。
-            filter_thread = unless cached_sku_filters(session_key)
-                              Thread.new do
-                                api_client.project_product_filter_options(access_token: token, project_id: project['id'])
-                              rescue StandardError => e
-                                code = e.respond_to?(:code) ? e.code : e.class.name
-                                puts "[SuTakeoff] search_skus: filter options unavailable #{code}"
-                                nil
-                              end
-                            end
-            products = api_client.project_products(
+            api_client.project_products(
               access_token: token,
               project_id: project['id'],
               keyword: keyword.empty? ? nil : keyword,
               page_size: page_size
             )
-            filters = if filter_thread
-                        value = filter_thread.value
-                        @sku_filter_cache = { session: session_key, at: Time.now, value: value } if value
-                        value
-                      else
-                        cached_sku_filters(session_key)
-                      end
-            [products, filters]
           end
-          products, filters = result
+          products = result
           items = normalize_project_products(products)
           total = products.is_a?(Hash) ? (products['total'] || items.size) : items.size
           payload = JSON.generate({
-            req_id: req_id, total: total, items: items,
-            filters: filters && Api::ProjectProductNormalizer.normalize_filter_options(filters)
+            req_id: req_id, total: total, items: items
           })
           run_on_ui_thread do
             @sku_search_pending = [@sku_search_pending.to_i - 1, 0].max
@@ -1089,7 +1069,8 @@ module SuTakeoff
           hierarchy: sync_hierarchy
         )
         result = sync.push_built(build)
-        puts "[SuTakeoff] cloud_push: finished success=#{result.success?} attempts=#{result.attempts} code=#{result.error&.code}"
+        dedup = result.response.is_a?(Hash) ? result.response['deduplicated'] : nil
+        puts "[SuTakeoff] cloud_push: finished success=#{result.success?} deduplicated=#{dedup.inspect} attempts=#{result.attempts} code=#{result.error&.code}"
         run_on_ui_thread { finish_cloud_push(binding, build, result) }
       rescue => e
         puts "[SuTakeoff] cloud_push thread failed: #{e.class}: #{e.message}"

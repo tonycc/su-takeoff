@@ -134,6 +134,18 @@ module SuTakeoff
         push_rows = rows.reject { |row| row[:entity_id].to_i.zero? }
                         .select { |row| pushable_display_row?(row) }
 
+        # 预建本次推送内有效组件的 entity_path -> component_code 索引，
+        # 确保 parent_code 严格指向本次 payload 中存在的最近可见祖先组件，避免孤立引用或成环。
+        code_by_entity_path = {}
+        push_rows.each do |row|
+          entity_path = Array(row[:component_path_ids]).compact
+          path = Array(row[:component_path_persistent_ids]).compact
+          path = entity_path if path.empty?
+          next if entity_path.empty? || path.empty?
+
+          code_by_entity_path[path_key(entity_path)] = code_with_prefix('c', path.join('/'))
+        end
+
         push_rows.each do |row|
           # 页面行是递归汇总。若父子行同时可见，从父行减去最近的可见子树汇总，
           # 使同一几何量在本次扁平 Payload 中只出现一次；父行折叠时仍保留完整汇总。
@@ -152,8 +164,14 @@ module SuTakeoff
             component_type: row[:component_type].to_s.empty? ? 'component_instance' : row[:component_type],
             part_accumulator: {}
           }
+          parent_code = parent_component_code_for(entity_path, component_code, code_by_entity_path)
+          component[:parent_code] = parent_code if parent_code
           quantity_tag = row[:tag].to_s.strip
           component[:quantity_tag] = quantity_tag unless quantity_tag.empty?
+          strategy = format_strategy(row[:strategies])
+          component[:strategy] = strategy if strategy
+          confidence = confidence_score(row[:confidence])
+          component[:confidence] = confidence unless confidence.nil?
           project_product_id = project_product_id_for_path(
             entity_path,
             preferred_name: row[:definition_name]
@@ -309,9 +327,21 @@ module SuTakeoff
             code: component_code,
             name: component_name_for(item),
             component_type: component_type_for(item),
+            strategy_names: [],
+            has_heuristic: false,
+            has_explicit: false,
             part_accumulator: {}
           }
           add_quantity_tag(grouped[component_code], item.tag)
+          strategy_name = resolution[:strategy_name].to_s.strip
+          unless strategy_name.empty? || grouped[component_code][:strategy_names].include?(strategy_name)
+            grouped[component_code][:strategy_names] << strategy_name
+          end
+          if resolution[:source] == :heuristic
+            grouped[component_code][:has_heuristic] = true
+          else
+            grouped[component_code][:has_explicit] = true
+          end
           project_product_id = project_product_id_for(item)
           grouped[component_code][:project_product_id] ||= project_product_id if project_product_id
 
@@ -333,12 +363,46 @@ module SuTakeoff
         end
 
         grouped.values.map do |component|
+          strategy = format_strategy(component.delete(:strategy_names))
+          component[:strategy] = strategy if strategy
+          has_heuristic = component.delete(:has_heuristic)
+          has_explicit = component.delete(:has_explicit)
+          conf_label = has_heuristic ? 'heuristic' : (has_explicit ? 'explicit' : nil)
+          confidence = confidence_score(conf_label)
+          component[:confidence] = confidence unless confidence.nil?
           parts = component.delete(:part_accumulator).values.map do |part|
             part.merge(quantity: round_quantity(part[:quantity]))
           end.sort_by { |p| p[:code] }
           component[:parts] = parts
           component
         end.sort_by { |c| c[:code] }
+      end
+
+      def parent_component_code_for(entity_path, own_code, code_by_entity_path)
+        ids = Array(entity_path).compact.map(&:to_i)
+        return nil if ids.length <= 1
+
+        (ids.length - 1).downto(1) do |len|
+          candidate = code_by_entity_path[path_key(ids.first(len))]
+          return candidate if candidate && candidate != own_code
+        end
+        nil
+      end
+
+      def format_strategy(strategies)
+        names = Array(strategies).map { |s| s.to_s.strip }.reject(&:empty?).uniq
+        return nil if names.empty?
+
+        joined = names.join('+')
+        joined.length > 64 ? joined[0, 64] : joined
+      end
+
+      def confidence_score(confidence)
+        case confidence.to_s.strip
+        when 'explicit' then 1.0
+        when 'heuristic' then 0.6
+        else nil
+        end
       end
 
       def build_opening_area_map

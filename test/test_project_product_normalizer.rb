@@ -72,11 +72,31 @@ class TestProjectProductNormalizer < Minitest::Test
     end
   end
 
+  def test_category_hierarchy_fields_are_preserved
+    row = normalize([product.merge(
+      'category_id' => ' cat-201 ',
+      'category_parent_id' => ' cat-100 ',
+      'category_parent_name' => ' 卫浴洁具 ',
+      'category_name' => ' 配件 '
+    )]).first
+
+    assert_equal 'cat-201', row['category_id']
+    assert_equal 'cat-100', row['category_parent_id']
+    assert_equal '卫浴洁具', row['category_parent_name']
+    assert_equal '配件', row['category_name']
+  end
+
   def test_blank_or_non_text_optional_fields_are_omitted
-    row = normalize([product.merge('spec' => {}, 'unit' => ' ', 'primary_image_url' => '')]).first
+    row = normalize([product.merge(
+      'spec' => {}, 'unit' => ' ', 'primary_image_url' => '',
+      'category_id' => '', 'category_parent_id' => nil, 'category_parent_name' => '  '
+    )]).first
     assert_nil row['spec']
     assert_nil row['unit']
     assert_nil row['primary_image_url']
+    assert_nil row['category_id']
+    assert_nil row['category_parent_id']
+    assert_nil row['category_parent_name']
   end
 
   def test_tag_names_are_always_an_array_of_text
