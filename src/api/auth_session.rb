@@ -10,7 +10,7 @@ module SuTakeoff
       REQUIRED_PERMISSION = 'quantity:ingest'.freeze
       TOKEN_SKEW_SECONDS = 60
 
-      attr_reader :status, :subject, :identity, :account, :available_tenants, :last_error
+      attr_reader :status, :subject, :identity, :account, :available_tenants, :last_error, :last_restore_timings
 
       def initialize(api_client:, credential_store: CredentialStore.default, time_source: -> { Time.now },
                      token_skew: TOKEN_SKEW_SECONDS)
@@ -53,11 +53,25 @@ module SuTakeoff
       end
 
       def restore(username:)
+        timings = {
+          credential_read_ms: nil,
+          refresh_api_ms: nil,
+          me_api_ms: nil,
+          me_skipped: false,
+          credential_write_ms: nil,
+          total_ms: nil
+        }
+        @last_restore_timings = timings
+        total_start = monotonic_now
         @account = username.to_s.strip
-        refresh_token = @credential_store.read(credential_account)
+        refresh_token = measure_ms(timings, :credential_read_ms) do
+          @credential_store.read(credential_account)
+        end
         return state unless refresh_token
 
-        refresh!(refresh_token: refresh_token)
+        refresh!(refresh_token: refresh_token, timings: timings)
+      ensure
+        timings[:total_ms] = elapsed_ms(total_start) if total_start
       end
 
       def access_token
@@ -65,19 +79,21 @@ module SuTakeoff
         @access_token
       end
 
-      def refresh!(refresh_token: nil)
+      def refresh!(refresh_token: nil, timings: nil)
         @refresh_mutex.synchronize do
           @status = :refreshing
-          token = refresh_token || @refresh_token || @credential_store.read(credential_account)
+          token = refresh_token || @refresh_token || measure_ms(timings, :credential_read_ms) do
+            @credential_store.read(credential_account)
+          end
           unless token
             @status = :expired
             raise ApiError.new('登录已过期，请重新登录', code: 'SESSION_EXPIRED', retryable: false)
           end
 
-          response = @api_client.refresh(refresh_token: token)
+          response = measure_ms(timings, :refresh_api_ms) { @api_client.refresh(refresh_token: token) }
           accept_token_response(response)
-          validate_identity!
-          write_refresh_token
+          validate_identity!(prefer_subject: true, timings: timings)
+          measure_ms(timings, :credential_write_ms) { write_refresh_token }
           @status = :signed_in
           state
         rescue ApiError => e
@@ -137,6 +153,7 @@ module SuTakeoff
         @account = nil
         @available_tenants = []
         @last_error = nil
+        @last_restore_timings = nil
       end
 
       def accept_token_response(response)
@@ -148,9 +165,15 @@ module SuTakeoff
         raise ApiError.new('登录响应缺少必要字段', code: 'INVALID_AUTH_RESPONSE', details: e.message, retryable: false)
       end
 
-      def validate_identity!
+      def validate_identity!(prefer_subject: false, timings: nil)
         @status = :validating
-        @identity = @api_client.me(access_token: @access_token) || {}
+        if prefer_subject && subject_has_identity?
+          timings[:me_skipped] = true if timings
+          @identity = @subject.dup
+        else
+          timings[:me_skipped] = false if timings
+          @identity = measure_ms(timings, :me_api_ms) { @api_client.me(access_token: @access_token) } || {}
+        end
         @last_error = nil
         client_id = value_from_identity('client_id')
         unless client_id == CLIENT_ID
@@ -159,6 +182,32 @@ module SuTakeoff
         unless permissions.include?(REQUIRED_PERMISSION)
           @last_error = ApiError.new('当前账号缺少算量推送权限', status: 403, code: 'PERMISSION_DENIED', retryable: false)
         end
+      end
+
+      def subject_has_identity?
+        return false unless @subject.is_a?(Hash)
+
+        client_id = @subject['client_id']
+        !client_id.to_s.strip.empty? && @subject['permissions'].is_a?(Array)
+      end
+
+      def measure_ms(timings, key)
+        return yield unless timings
+
+        started_at = monotonic_now
+        begin
+          yield
+        ensure
+          timings[key] = elapsed_ms(started_at)
+        end
+      end
+
+      def monotonic_now
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      end
+
+      def elapsed_ms(started_at)
+        ((monotonic_now - started_at) * 1000.0).round(1)
       end
 
       def permissions
