@@ -26,6 +26,7 @@ module SuTakeoff
     'src/length_calculators/chained',
     'src/length_calculators/path_sum',
 
+    'src/config_defaults',
     'src/component_sku_mapping',
     'src/api/api_error',
     'src/api/error_translator',

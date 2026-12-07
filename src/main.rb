@@ -11,10 +11,7 @@ module SuTakeoff
 
     def initialize
       @component_sku = ComponentSkuMapping.new
-      @config = { 'component_category_units' => [],
-                  'layer_rules' => {},
-                  'tag_defs' => {},
-                  'heuristics_enabled' => true }
+      @config = ConfigDefaults.base_config
       @model_identity = current_model_identity
       load_data
       # 注册内置策略（幂等：Registry.register 同对象重复注册是 no-op）
@@ -99,12 +96,7 @@ module SuTakeoff
 
       @model_identity = identity
       @component_sku = ComponentSkuMapping.new
-      @config = {
-        'component_category_units' => [],
-        'layer_rules' => {},
-        'tag_defs' => {},
-        'heuristics_enabled' => true
-      }
+      @config = ConfigDefaults.base_config
       load_data
     end
 
@@ -133,14 +125,7 @@ module SuTakeoff
         parsed = JSON.parse(File.read(self.class.config_path)) rescue nil
         @config = parsed if parsed.is_a?(Hash)
       end
-      @config['component_category_units'] ||= []
-      @config['layer_rules']         ||= {}
-      # 首次迁移：layer_rules 非空且 tag_defs 不存在时，复制为初始标记
-      if @config['layer_rules'] && !@config['layer_rules'].empty? && !@config['tag_defs']
-        @config['tag_defs'] = @config['layer_rules'].dup
-      end
-      @config['tag_defs']            ||= {}
-      @config['heuristics_enabled']    = true if @config['heuristics_enabled'].nil?
+      ConfigDefaults.normalize!(@config)
     end
 
     def atomic_write(path, content)
@@ -172,12 +157,7 @@ module SuTakeoff
     Strategies::Builtin.register_all!
     state = PluginState.instance
     state.instance_variable_set(:@component_sku, ComponentSkuMapping.new)
-    state.instance_variable_set(:@config, {
-      'component_category_units' => [],
-      'layer_rules' => {},
-      'tag_defs' => {},
-      'heuristics_enabled' => true
-    })
+    state.instance_variable_set(:@config, ConfigDefaults.base_config)
     state.send(:load_data)
   end
 
