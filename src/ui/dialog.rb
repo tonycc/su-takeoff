@@ -35,6 +35,8 @@ module SuTakeoff
     DEV_API_BASE_URL = 'http://127.0.0.1:8001'.freeze unless const_defined?(:DEV_API_BASE_URL)
     CLOUD_PUSH_VERSION_MAX_LENGTH = 64 unless const_defined?(:CLOUD_PUSH_VERSION_MAX_LENGTH)
     CLOUD_PUSH_UPDATE_CONTENT_MAX_LENGTH = 2000 unless const_defined?(:CLOUD_PUSH_UPDATE_CONTENT_MAX_LENGTH)
+    CLOUD_UI_PUMP_INTERVAL = 0.2 unless const_defined?(:CLOUD_UI_PUMP_INTERVAL)
+    CLOUD_UI_PUMP_FAST_INTERVAL = 0.02 unless const_defined?(:CLOUD_UI_PUMP_FAST_INTERVAL)
 
     def initialize
       @dialog = UI::HtmlDialog.new(
@@ -87,6 +89,7 @@ module SuTakeoff
       @cloud_ui_queue = Queue.new
       @cloud_login_request_id = nil
       @cloud_ui_pump_timer = nil
+      @cloud_ui_pump_interval = nil
       @selection_model = nil
       @dialog.set_on_closed do
         clear_face_highlight
@@ -1234,20 +1237,46 @@ module SuTakeoff
       @cloud_busy = true
       @session_restoring = true
       send_cloud_state(status_message: '正在恢复登录状态...', force_login: true, checking: true)
-      ensure_cloud_ui_pump
+      ensure_cloud_ui_pump(interval: CLOUD_UI_PUMP_FAST_INTERVAL)
+      started_at = monotonic_now
       Thread.new do
+        thread_started_at = monotonic_now
         begin
           auth_session.restore(username: account)
+          worker_done_at = monotonic_now
+          timings = auth_session.last_restore_timings&.dup
           run_on_ui_thread do
+            ui_done_at = monotonic_now
             @cloud_busy = false
             @session_restoring = false
+            log_restore_timings(
+              outcome: 'done',
+              signed_in: auth_session.signed_in?,
+              started_at: started_at,
+              thread_started_at: thread_started_at,
+              worker_done_at: worker_done_at,
+              ui_done_at: ui_done_at,
+              timings: timings
+            )
             message = auth_session.signed_in? ? '登录状态已恢复' : '请先登录平台账号'
             send_cloud_state(status_message: message, force_login: !auth_session.signed_in?)
           end
         rescue => e
+          worker_done_at = monotonic_now
+          timings = auth_session.last_restore_timings&.dup
           run_on_ui_thread do
+            ui_done_at = monotonic_now
             @cloud_busy = false
             @session_restoring = false
+            log_restore_timings(
+              outcome: 'failed',
+              error: e,
+              started_at: started_at,
+              thread_started_at: thread_started_at,
+              worker_done_at: worker_done_at,
+              ui_done_at: ui_done_at,
+              timings: timings
+            )
             send_cloud_error(e, force_login: true)
           end
         end
@@ -1320,18 +1349,65 @@ module SuTakeoff
       end
     end
 
-    def ensure_cloud_ui_pump
+    def ensure_cloud_ui_pump(interval: CLOUD_UI_PUMP_INTERVAL)
       return unless defined?(UI) && UI.respond_to?(:start_timer)
-      return if @cloud_ui_pump_timer
 
-      @cloud_ui_queue ||= Queue.new
-      @cloud_ui_pump_timer = UI.start_timer(0.2, true) do
-        drain_cloud_ui_queue
-        next if @cloud_busy || @sku_search_pending.to_i > 0 || @project_search_pending.to_i > 0 || !@cloud_ui_queue.empty?
+      if @cloud_ui_pump_timer
+        return if @cloud_ui_pump_interval && @cloud_ui_pump_interval <= interval
 
         UI.stop_timer(@cloud_ui_pump_timer) rescue nil
         @cloud_ui_pump_timer = nil
+        @cloud_ui_pump_interval = nil
       end
+
+      @cloud_ui_queue ||= Queue.new
+      @cloud_ui_pump_interval = interval
+      @cloud_ui_pump_timer = UI.start_timer(interval, true) do
+        drain_cloud_ui_queue
+        if @cloud_busy || @sku_search_pending.to_i > 0 || @project_search_pending.to_i > 0 || !@cloud_ui_queue.empty?
+          Thread.pass
+          next
+        end
+
+        UI.stop_timer(@cloud_ui_pump_timer) rescue nil
+        @cloud_ui_pump_timer = nil
+        @cloud_ui_pump_interval = nil
+      end
+    end
+
+    def monotonic_now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def elapsed_ms(started_at, ended_at = monotonic_now)
+      ((ended_at - started_at) * 1000.0).round(1)
+    end
+
+    def format_timing_ms(value, skipped: false)
+      return 'skipped' if skipped
+
+      value.nil? ? '-' : "#{value}ms"
+    end
+
+    def log_restore_timings(outcome:, started_at:, thread_started_at:, worker_done_at:, ui_done_at:,
+                            timings:, signed_in: nil, error: nil)
+      total = elapsed_ms(started_at, ui_done_at)
+      thread_start = elapsed_ms(started_at, thread_started_at)
+      ui_dispatch = elapsed_ms(worker_done_at, ui_done_at)
+      t = timings || {}
+      cred_read = format_timing_ms(t[:credential_read_ms])
+      refresh = format_timing_ms(t[:refresh_api_ms])
+      me = format_timing_ms(t[:me_api_ms], skipped: !!t[:me_skipped])
+      cred_write = format_timing_ms(t[:credential_write_ms])
+      status_part = if error
+                      error_code = error.respond_to?(:code) && error.code ? error.code : error.class
+                      "error=#{error_code}"
+                    else
+                      "signed_in=#{signed_in}"
+                    end
+      puts "[SuTakeoff] restore_cloud_session #{outcome} (#{status_part}, total=#{total}ms: " \
+           "thread_start=#{thread_start}ms, cred_read=#{cred_read}, refresh=#{refresh}, " \
+           "me=#{me}, cred_write=#{cred_write}, ui_dispatch=#{ui_dispatch}ms)"
     end
 
     def drain_cloud_ui_queue

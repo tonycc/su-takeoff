@@ -194,4 +194,137 @@ class TestAuthSession < Minitest::Test
     assert_equal(:signed_out, state[:status])
     assert_nil store.read('user@example.com')
   end
+
+  def test_restore_skips_me_when_refresh_subject_has_identity_and_records_timings
+    store = SuTakeoff::Api::MemoryCredentialStore.new
+    store.write('user@example.com', 'old-refresh')
+    refresh_payload = auth_response(access: 'access-2', refresh: 'refresh-2')
+    client = FakeClient.new(
+      refresh_response: refresh_payload,
+      me_response: { 'client_id' => 'su-plugin', 'permissions' => ['quantity:ingest'] }
+    )
+    session = SuTakeoff::Api::AuthSession.new(api_client: client, credential_store: store)
+
+    state = session.restore(username: 'user@example.com')
+
+    assert_equal(:signed_in, state[:status])
+    assert state[:can_push]
+    assert_equal([[:refresh, 'old-refresh']], client.calls)
+    assert_equal(refresh_payload['subject'], session.identity)
+
+    timings = session.last_restore_timings
+    assert_equal(true, timings[:me_skipped])
+    assert_nil timings[:me_api_ms]
+    assert_kind_of(Numeric, timings[:credential_read_ms])
+    assert_kind_of(Numeric, timings[:refresh_api_ms])
+    assert_kind_of(Numeric, timings[:credential_write_ms])
+    assert_kind_of(Numeric, timings[:total_ms])
+    assert_operator timings[:credential_read_ms], :>=, 0
+    assert_operator timings[:refresh_api_ms], :>=, 0
+    assert_operator timings[:credential_write_ms], :>=, 0
+    assert_operator timings[:total_ms], :>=, 0
+  end
+
+  def test_restore_skips_me_when_refresh_subject_has_empty_permissions_array
+    store = SuTakeoff::Api::MemoryCredentialStore.new
+    store.write('user@example.com', 'old-refresh')
+    client = FakeClient.new(
+      refresh_response: auth_response(access: 'access-2', refresh: 'refresh-2', permissions: []),
+      me_response: { 'client_id' => 'su-plugin', 'permissions' => ['quantity:ingest'] }
+    )
+    session = SuTakeoff::Api::AuthSession.new(api_client: client, credential_store: store)
+
+    state = session.restore(username: 'user@example.com')
+
+    assert_equal(:signed_in, state[:status])
+    refute state[:can_push]
+    assert_equal('PERMISSION_DENIED', session.last_error.code)
+    assert_equal([[:refresh, 'old-refresh']], client.calls)
+    assert_equal(true, session.last_restore_timings[:me_skipped])
+  end
+
+  def test_restore_rejects_wrong_client_id_from_refresh_subject_without_calling_me
+    store = SuTakeoff::Api::MemoryCredentialStore.new
+    store.write('user@example.com', 'old-refresh')
+    bad_refresh = auth_response(access: 'access-2', refresh: 'refresh-2')
+    bad_refresh['subject']['client_id'] = 'another-client'
+    client = FakeClient.new(
+      refresh_response: bad_refresh,
+      me_response: { 'client_id' => 'su-plugin', 'permissions' => ['quantity:ingest'] }
+    )
+    session = SuTakeoff::Api::AuthSession.new(api_client: client, credential_store: store)
+
+    err = assert_raises(SuTakeoff::Api::ApiError) do
+      session.restore(username: 'user@example.com')
+    end
+    assert_equal('WRONG_CLIENT', err.code)
+    assert_equal(403, err.status)
+    assert_equal(:expired, session.status)
+    assert_nil store.read('user@example.com')
+    assert_equal([[:refresh, 'old-refresh']], client.calls)
+  end
+
+  def test_restore_falls_back_to_me_when_refresh_subject_is_incomplete
+    store = SuTakeoff::Api::MemoryCredentialStore.new
+    store.write('user@example.com', 'old-refresh')
+    incomplete_refresh = {
+      'access_token' => 'access-2',
+      'refresh_token' => 'refresh-2',
+      'expires_in' => 3600,
+      'subject' => { 'client_id' => 'su-plugin', 'permissions' => nil }
+    }
+    client = FakeClient.new(
+      refresh_response: incomplete_refresh,
+      me_response: { 'client_id' => 'su-plugin', 'permissions' => ['quantity:ingest'], 'tenant_id' => 'tenant-1' }
+    )
+    session = SuTakeoff::Api::AuthSession.new(api_client: client, credential_store: store)
+
+    state = session.restore(username: 'user@example.com')
+
+    assert_equal(:signed_in, state[:status])
+    assert state[:can_push]
+    assert_equal([[:refresh, 'old-refresh'], [:me, 'access-2']], client.calls)
+    assert_equal(false, session.last_restore_timings[:me_skipped])
+    assert_kind_of(Numeric, session.last_restore_timings[:me_api_ms])
+    assert_operator session.last_restore_timings[:me_api_ms], :>=, 0
+  end
+
+  def test_restore_without_stored_token_records_read_timing_and_skips_api
+    store = SuTakeoff::Api::MemoryCredentialStore.new
+    client = FakeClient.new(refresh_response: auth_response)
+    session = SuTakeoff::Api::AuthSession.new(api_client: client, credential_store: store)
+
+    state = session.restore(username: 'user@example.com')
+
+    assert_equal(:signed_out, state[:status])
+    assert_empty client.calls
+    timings = session.last_restore_timings
+    assert_kind_of(Numeric, timings[:credential_read_ms])
+    assert_kind_of(Numeric, timings[:total_ms])
+    assert_nil timings[:refresh_api_ms]
+    assert_nil timings[:me_api_ms]
+    assert_nil timings[:credential_write_ms]
+  end
+
+  def test_restore_records_timings_and_clears_tokens_when_refresh_fails
+    store = SuTakeoff::Api::MemoryCredentialStore.new
+    store.write('user@example.com', 'old-refresh')
+    client = FakeClient.new(
+      refresh_response: SuTakeoff::Api::ApiError.new('expired', status: 401, code: 'REFRESH_EXPIRED')
+    )
+    session = SuTakeoff::Api::AuthSession.new(api_client: client, credential_store: store)
+
+    err = assert_raises(SuTakeoff::Api::ApiError) do
+      session.restore(username: 'user@example.com')
+    end
+    assert_equal('REFRESH_EXPIRED', err.code)
+    assert_nil store.read('user@example.com')
+
+    timings = session.last_restore_timings
+    assert_kind_of(Numeric, timings[:credential_read_ms])
+    assert_kind_of(Numeric, timings[:refresh_api_ms])
+    assert_kind_of(Numeric, timings[:total_ms])
+    assert_nil timings[:me_api_ms]
+    assert_nil timings[:credential_write_ms]
+  end
 end
